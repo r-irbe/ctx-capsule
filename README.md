@@ -91,6 +91,12 @@ Exposes 5 zero-dependency tools over stdio JSON-RPC 2.0:
 1. `capsule_status`: Active model, preset, VRAM/RAM metrics, and resolved `llama-server` CLI arguments.
 2. `capsule_switch_preset`: Hot-swaps the active template (`templateId`) or model (`modelId`).
 3. `capsule_pack_context`: Deduplicates chunks via 64-bit SimHash + Binary Fuse8 and ranks chunks with code-symbol boosting.
+   With a `chunks` array, pass `preserveChunkIndices` to retain decision-bearing
+   records such as conflicting measurements. The indices refer to the original
+   array, including the positions of blank entries. Blank or missing records
+   cannot be selected. Preserved chunks stay in source order and can exceed
+   `keepRatio`. With this option, result `index` values refer to the source array.
+   The Pi `ctx_capsule` tool accepts the same option for `action: "pack"`.
 4. `capsule_sync_agents`: Re-synchronizes configuration files across any subset of supported agents.
 5. `capsule_pto_tune`: Triggers Clang IRPGO + ThinLTO profile-guided builds (`dry_run` or `live`).
 

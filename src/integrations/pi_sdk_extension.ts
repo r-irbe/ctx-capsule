@@ -628,6 +628,11 @@ export function createCapsulePiExtension(
               type: "number",
               description: "Fraction of chunks to retain (0.05..1.0)",
             },
+            preserveChunkIndices: {
+              type: "array",
+              items: { type: "integer", minimum: 0 },
+              description: "Original zero-based chunk indices to retain regardless of similarity or keepRatio",
+            },
           },
           required: ["action"],
         },
@@ -647,6 +652,7 @@ export function createCapsulePiExtension(
               chunks: (params.chunks as readonly string[] | string | undefined) ?? [],
               query: typeof params.query === "string" ? params.query : undefined,
               keepRatio: typeof params.keepRatio === "number" ? params.keepRatio : 0.25,
+              preserveChunkIndices: params.preserveChunkIndices as readonly number[] | undefined,
             });
             return {
               content: [{ type: "text", text: JSON.stringify(packed, null, 2) }],

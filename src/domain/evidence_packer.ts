@@ -13,6 +13,8 @@ export interface PackContextInput {
   readonly symbolBoost?: number;
   readonly chunkTokens?: number;
   readonly hammingDedupeBits?: number;
+  /** Zero-based indices in a supplied chunk array. These chunks always survive packing. */
+  readonly preserveChunkIndices?: readonly number[];
 }
 
 export interface ScoredEvidenceChunk {
@@ -234,15 +236,32 @@ function scoreChunkAgainstQuery(
   };
 }
 
+function chunksForPacking(input: PackContextInput) {
+  const { chunks, chunkTokens, preserveChunkIndices } = input;
+  if (preserveChunkIndices === undefined) {
+    return normalizeInputChunks(chunks, chunkTokens).map((text, index) => ({ text, index, preserved: false }));
+  }
+  if (!Array.isArray(chunks) || !Array.isArray(preserveChunkIndices)) {
+    throw new RangeError("preserveChunkIndices requires arrays of indices and source chunks");
+  }
+  const preserved = new Set<number>();
+  for (const index of preserveChunkIndices) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= chunks.length
+      || typeof chunks[index] !== "string" || !chunks[index].trim()) {
+      throw new RangeError("preserveChunkIndices must reference nonblank source chunks by their original indices");
+    }
+    preserved.add(index);
+  }
+  return chunks.map((chunk, index) => ({ text: String(chunk), index, preserved: preserved.has(index) }))
+    .filter(({ text }) => text.trim().length > 0);
+}
+
 /**
- * Pure deterministic context capsule packer (`capsule_pack_context`).
- * Deduplicates near-identical chunks via 64-bit SimHash + Binary Fuse8 fingerprints,
- * scores remaining chunks via MaxSim token overlap with identifier symbol boost,
- * and retains the top `keepRatio` chunks in original document order.
+ * Scores and deduplicates context, retaining designated source chunks before
+ * filling the remaining keep budget. Results follow source order.
  */
 export function packContextCapsules(input: PackContextInput): PackContextResult {
-  const chunkTokens = input.chunkTokens ?? 64;
-  const rawChunks = normalizeInputChunks(input.chunks, chunkTokens);
+  const rawChunks = chunksForPacking(input);
   const keepRatio = Math.max(0.05, Math.min(1.0, input.keepRatio ?? 0.25));
   const symbolBoost = Math.max(1.0, input.symbolBoost ?? 3.5);
   const hammingDedupeBits = input.hammingDedupeBits ?? 3;
@@ -271,11 +290,12 @@ export function packContextCapsules(input: PackContextInput): PackContextResult 
   const seenSimHashes: bigint[] = [];
   const uniqueFingerprints = new Set<string>();
   const scored: ScoredEvidenceChunk[] = [];
+  const selectedIndices = new Set<number>();
   let inputEstimatedTokens = 0;
   let deduplicatedCount = 0;
 
   for (let i = 0; i < rawChunks.length; i++) {
-    const text = rawChunks[i];
+    const { text, index, preserved } = rawChunks[i];
     const estTokens = Math.max(1, Math.ceil(text.split(/\s+/).filter(Boolean).length * 1.3));
     inputEstimatedTokens += estTokens;
 
@@ -283,13 +303,9 @@ export function packContextCapsules(input: PackContextInput): PackContextResult 
     const simhashHex = simhash.toString(16).padStart(16, "0");
     const fuse8 = computeFuse8Fingerprint(simhash);
 
-    let isDuplicate = false;
-    for (const prevHash of seenSimHashes) {
-      if (hammingDistance64(simhash, prevHash) <= hammingDedupeBits) {
-        isDuplicate = true;
-        break;
-      }
-    }
+    const isDuplicate = !preserved && seenSimHashes.some((previous) =>
+      hammingDistance64(simhash, previous) <= hammingDedupeBits);
+    if (preserved) selectedIndices.add(index);
 
     if (isDuplicate) {
       deduplicatedCount++;
@@ -310,7 +326,7 @@ export function packContextCapsules(input: PackContextInput): PackContextResult 
 
     scored.push(
       Object.freeze({
-        index: i,
+        index,
         text,
         estimatedTokens: estTokens,
         simhash64Hex: simhashHex,
@@ -326,14 +342,15 @@ export function packContextCapsules(input: PackContextInput): PackContextResult 
   const pool = nonDuplicateCandidates.length > 0 ? nonDuplicateCandidates : scored;
   const targetKeepCount = Math.max(1, Math.min(pool.length, Math.ceil(rawChunks.length * keepRatio)));
 
-  const ranked = [...pool].sort((a, b) => {
+  const ranked = pool.filter(({ index }) => !selectedIndices.has(index)).sort((a, b) => {
     if (b.maxSimScore !== a.maxSimScore) {
       return b.maxSimScore - a.maxSimScore;
     }
     return a.index - b.index;
   });
 
-  const selectedIndices = new Set(ranked.slice(0, targetKeepCount).map((c) => c.index));
+  const remaining = Math.max(0, targetKeepCount - selectedIndices.size);
+  for (const chunk of ranked.slice(0, remaining)) selectedIndices.add(chunk.index);
   const selectedChunks = scored.filter((c) => selectedIndices.has(c.index));
 
   const packedEstimatedTokens = selectedChunks.reduce((acc, c) => acc + c.estimatedTokens, 0);
