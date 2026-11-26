@@ -13,6 +13,7 @@
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as readline from "node:readline";
+import type { BenchRegime } from "../domain/aa_benchmark.ts";
 import { packContextCapsules } from "../domain/evidence_packer.ts";
 import { transition } from "../domain/reducer.ts";
 import { Branded, DomainErrors } from "../domain/result.ts";
@@ -20,7 +21,7 @@ import { buildLlamaServerCliArgs, resolveHierarchicalSettings } from "../domain/
 import type { CapsuleControlState, PtoMode } from "../domain/types.ts";
 import { formatStatusBarLine } from "../integrations/pi_sdk_extension.ts";
 import { createCapsuleHexagonalRuntime } from "../index.ts";
-import type { SupportedAgentHarness } from "../ports/outbound.ts";
+import type { BenchmarkRunnerPort, SupportedAgentHarness } from "../ports/outbound.ts";
 
 export interface JsonRpcRequest {
   readonly jsonrpc: "2.0";
@@ -134,7 +135,7 @@ export const CTX_CAPSULE_MCP_TOOLS: readonly McpToolDefinition[] = Object.freeze
   {
     name: "capsule_pto_tune",
     description:
-      "Runs Clang-21 IRPGO + ThinLTO + Machine Function Splitting Profile-Targeted Optimization (dry_run or live) and returns the optimization receipt.",
+      "Runs Clang-21 IRPGO + ThinLTO + Machine Function Splitting Profile-Targeted Optimization with rotated interleaved A/A gating and paired cold-prefill SLA receipts.",
     inputSchema: {
       type: "object",
       properties: {
@@ -148,6 +149,31 @@ export const CTX_CAPSULE_MCP_TOOLS: readonly McpToolDefinition[] = Object.freeze
           enum: ["dry_run", "live"],
           description: "Execution mode: dry_run (default) or live.",
         },
+        regime: {
+          type: "string",
+          enum: ["stochastic_wall_r5", "deterministic_pmu_r3"],
+          description:
+            "Benchmark statistical regime: stochastic_wall_r5 (default, requires reps >= 5) or deterministic_pmu_r3 (requires reps >= 3).",
+        },
+        reps: {
+          type: "integer",
+          minimum: 3,
+          description:
+            "Interleaved Latin-square repetitions per slot (requires >= 5 for stochastic_wall_r5 [default 5], or >= 3 for deterministic_pmu_r3 [default 3]).",
+        },
+        maxColdPrefillSeconds: {
+          type: "number",
+          minimum: 0.1,
+          description: "Maximum cold-prefill SLA threshold in seconds (default 10.0).",
+        },
+        requirePmu: {
+          type: "boolean",
+          description: "If true, fail closed when hardware PMU counters are unavailable (G-06).",
+        },
+        baselineBinaryPath: {
+          type: "string",
+          description: "Optional override path to baseline llama-server binary for A/A & A/B verification.",
+        },
       },
     },
   },
@@ -157,6 +183,8 @@ export interface CtxCapsuleMcpServerOptions {
   readonly workspaceRoot?: string;
   readonly sdkOutputDir?: string | null;
   readonly processMode?: "dry_run" | "live";
+  readonly benchRunner?: BenchmarkRunnerPort;
+  readonly artifactOutputDir?: string | null;
 }
 
 export class CtxCapsuleMcpServer {
@@ -170,6 +198,8 @@ export class CtxCapsuleMcpServer {
       workspaceRoot: this.workspaceRoot,
       sdkOutputDir: options?.sdkOutputDir ?? null,
       processMode: options?.processMode ?? "dry_run",
+      benchRunner: options?.benchRunner,
+      artifactOutputDir: options?.artifactOutputDir,
     });
     this.state = this.runtime.initialState;
   }
@@ -348,9 +378,112 @@ export class CtxCapsuleMcpServer {
 
       case "capsule_pto_tune": {
         const mode = (typeof args.mode === "string" ? args.mode : "irpgo_thinlto_split") as PtoMode;
+        const executionMode =
+          args.executionMode === "live" || args.executionMode === "dry_run"
+            ? args.executionMode
+            : undefined;
+        if (
+          args.regime !== undefined &&
+          args.regime !== "stochastic_wall_r5" &&
+          args.regime !== "deterministic_pmu_r3"
+        ) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: DomainErrors.format(
+                  DomainErrors.ptoOptimization(
+                    "benchmark",
+                    "clang21_lld_znver3",
+                    `Invalid regime '${String(args.regime)}' (expected 'stochastic_wall_r5' or 'deterministic_pmu_r3')`,
+                  ),
+                ),
+              },
+            ],
+          };
+        }
+        const regime: BenchRegime =
+          args.regime === "deterministic_pmu_r3" ? "deterministic_pmu_r3" : "stochastic_wall_r5";
+
+        let reps: number | undefined;
+        if (args.reps !== undefined) {
+          if (typeof args.reps !== "number" || !Number.isInteger(args.reps) || args.reps < 1) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: DomainErrors.format(
+                    DomainErrors.ptoOptimization(
+                      "benchmark",
+                      "clang21_lld_znver3",
+                      `Invalid reps '${String(args.reps)}' (must be a positive integer)`,
+                    ),
+                  ),
+                },
+              ],
+            };
+          }
+          reps = args.reps;
+        }
+        const effectiveReps = reps ?? (regime === "deterministic_pmu_r3" ? 3 : 5);
+        if (regime === "stochastic_wall_r5" && effectiveReps < 5) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: DomainErrors.format(
+                  DomainErrors.ptoOptimization(
+                    "benchmark",
+                    "clang21_lld_znver3",
+                    `stochastic_wall_r5 requires reps >= 5 (got ${effectiveReps})`,
+                  ),
+                ),
+              },
+            ],
+          };
+        }
+        if (regime === "deterministic_pmu_r3" && effectiveReps < 3) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: DomainErrors.format(
+                  DomainErrors.ptoOptimization(
+                    "benchmark",
+                    "clang21_lld_znver3",
+                    `deterministic_pmu_r3 requires reps >= 3 (got ${effectiveReps})`,
+                  ),
+                ),
+              },
+            ],
+          };
+        }
+
+        const maxColdPrefillSeconds =
+          typeof args.maxColdPrefillSeconds === "number" && Number.isFinite(args.maxColdPrefillSeconds)
+            ? args.maxColdPrefillSeconds
+            : undefined;
+        const requirePmu =
+          typeof args.requirePmu === "boolean" ? args.requirePmu : undefined;
+        const baselineBinaryPath =
+          typeof args.baselineBinaryPath === "string" && args.baselineBinaryPath.trim().length > 0
+            ? Branded.unsafeFilePath(args.baselineBinaryPath)
+            : undefined;
+
+        // Stage A: Trigger PTO trace/build + interleaved A/A evaluation
         const tr = transition(this.state, {
           _tag: "TriggerPtoTraceAndOptimize",
           mode,
+          executionMode,
+          regime,
+          reps: effectiveReps,
+          maxColdPrefillSeconds,
+          requirePmu,
+          baselineBinaryPath,
         });
         if (tr.isErr()) {
           return {
@@ -370,14 +503,59 @@ export class CtxCapsuleMcpServer {
           };
         }
 
+        const ptoExecReceipt = execRes.value.find((r) => r._tag === "PtoOptimized");
         const ptoReceipts = this.runtime.ptoAdapter.getReceiptsHistory();
-        const latestReceipt = ptoReceipts[ptoReceipts.length - 1] ?? null;
+        const latestReceipt =
+          (ptoExecReceipt?._tag === "PtoOptimized" ? ptoExecReceipt.receipt : undefined) ??
+          ptoReceipts[ptoReceipts.length - 1] ??
+          null;
+
+        // Stage B: Apply gated promotion decision (only swaps if live + PASS_SIGNIFICANT_IMPROVEMENT + SLA pass)
+        if (latestReceipt) {
+          const evalTr = transition(this.state, {
+            _tag: "ApplyPtoEvaluationResult",
+            receipt: latestReceipt,
+          });
+          if (evalTr.isErr()) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: DomainErrors.format(evalTr.error) }],
+            };
+          }
+          this.state = evalTr.value.state;
+          if (evalTr.value.effects.length > 0) {
+            const evalExecRes = await this.runtime.interpreter.interpretEffects(
+              evalTr.value.effects,
+              this.state,
+            );
+            if (evalExecRes.isErr()) {
+              return {
+                isError: true,
+                content: [{ type: "text", text: DomainErrors.format(evalExecRes.error) }],
+              };
+            }
+          }
+        }
+
         const payload = {
           statusBarLine: formatStatusBarLine(this.state),
           activeInstance:
             this.state.instances.find((i) => i.id === this.state.activeInstanceId) ??
             this.state.instances[0],
           ptoReceipt: latestReceipt,
+          promotionDecision: latestReceipt
+            ? {
+                promoted: !latestReceipt.promotionBlocked,
+                verdict: latestReceipt.promotionVerdict,
+                blockingReason: latestReceipt.blockingReason,
+                aaNoiseFloorPct: latestReceipt.aaNoiseFloorPct,
+              }
+            : null,
+          aaNoiseFloorPct: latestReceipt?.aaNoiseFloorPct ?? null,
+          coldPrefillCacheReceipts: latestReceipt?.coldPrefillCacheReceipts ?? [],
+          benchReport: latestReceipt?.benchReport ?? null,
+          evalReceipt: latestReceipt?.evalReceipt ?? null,
+          benchRecords: latestReceipt?.benchRecordJsonlLines ?? [],
         };
         return {
           content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],

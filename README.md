@@ -92,7 +92,7 @@ Exposes 5 zero-dependency tools over stdio JSON-RPC 2.0:
 2. `capsule_switch_preset`: Hot-swaps the active template (`templateId`) or model (`modelId`).
 3. `capsule_pack_context`: Deduplicates chunks via 64-bit SimHash + Binary Fuse8 and ranks chunks with code-symbol boosting.
 4. `capsule_sync_agents`: Re-synchronizes configuration files across any subset of supported agents.
-5. `capsule_pto_tune`: Triggers Clang IRPGO + ThinLTO profile-guided builds (`dry_run` or `live`).
+5. `capsule_pto_tune`: Triggers Clang IRPGO + ThinLTO profile-guided builds (`dry_run` or `live`) gated by rotated interleaved A/A noise-floor verification (`bench-report-v1`, `eval-receipt-v1`, `BENCH_RECORD=` JSONL) and paired `max_cold_prefill` / `cacheReadTokens` SLA receipts; promotes `ik_llama_pto_lto` only on verified live statistical improvement.
 
 ### Native Pi Extension (`@r-irbe/ctx-capsule/pi-extension`)
 ```ts

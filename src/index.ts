@@ -7,6 +7,7 @@
 
 export * from "./domain/result.ts";
 export * from "./domain/types.ts";
+export * from "./domain/aa_benchmark.ts";
 export * from "./domain/toml_hierarchy.ts";
 export * from "./domain/reducer.ts";
 export * from "./domain/evidence_packer.ts";
@@ -16,6 +17,7 @@ export * from "./adapters/llama_process_adapter.ts";
 export * from "./adapters/telemetry_adapter.ts";
 export * from "./adapters/live_telemetry_adapter.ts";
 export * from "./adapters/agent_sdk_adapter.ts";
+export * from "./adapters/bench_lab_adapter.ts";
 export * from "./adapters/pto_adapter.ts";
 export * from "./adapters/effect_interpreter.ts";
 export * from "./adapters/terminal_diagram_generator.ts";
@@ -37,6 +39,7 @@ import {
 import { ClangLldPtoOptimizationAdapter } from "./adapters/pto_adapter.ts";
 import { PiCapsuleTelemetryAdapter } from "./adapters/telemetry_adapter.ts";
 import { FileSystemTomlConfigAdapter } from "./adapters/toml_fs_adapter.ts";
+import type { BenchRegime } from "./domain/aa_benchmark.ts";
 import {
   buildNextAddInstanceCommand,
   buildNextReplaceInstanceCommand,
@@ -55,6 +58,8 @@ import {
 } from "./integrations/agent_bootstrap.ts";
 import { runComprehensiveTuiScreencastAndAudit } from "./devtools/tui_playwright_harness.ts";
 
+import type { BenchmarkRunnerPort } from "./ports/outbound.ts";
+
 export interface CapsuleHexagonalRuntimeOptions {
   readonly workspaceRoot?: string;
   readonly hierarchyRootDir?: string;
@@ -62,6 +67,14 @@ export interface CapsuleHexagonalRuntimeOptions {
   readonly telemetryJsonlPath?: string | null;
   readonly sdkOutputDir?: string | null;
   readonly processMode?: "dry_run" | "live";
+  readonly benchRunner?: BenchmarkRunnerPort;
+  readonly artifactOutputDir?: string | null;
+  readonly requirePmu?: boolean;
+  readonly defaultReps?: number;
+  readonly defaultRegime?: BenchRegime;
+  readonly maxColdPrefillSeconds?: number;
+  readonly serverUrlByArm?: Readonly<Record<string, string>>;
+  readonly emitBenchRecordsToStdout?: boolean;
 }
 
 export interface CapsuleHexagonalRuntime {
@@ -106,6 +119,14 @@ export function createCapsuleHexagonalRuntime(
   const ptoAdapter = new ClangLldPtoOptimizationAdapter({
     mode: options?.processMode ?? "dry_run",
     workspaceRoot: options?.workspaceRoot,
+    benchRunner: options?.benchRunner,
+    artifactOutputDir: options?.artifactOutputDir,
+    requirePmu: options?.requirePmu,
+    defaultReps: options?.defaultReps,
+    defaultRegime: options?.defaultRegime,
+    maxColdPrefillSeconds: options?.maxColdPrefillSeconds,
+    serverUrlByArm: options?.serverUrlByArm,
+    emitBenchRecordsToStdout: options?.emitBenchRecordsToStdout,
   });
 
   const interpreter = new HexagonalEffectInterpreter({
@@ -139,6 +160,8 @@ export interface CapsuleCliOptions {
   readonly workspaceRoot?: string;
   readonly stdout?: (line: string) => void;
   readonly processMode?: "dry_run" | "live";
+  readonly benchRunner?: BenchmarkRunnerPort;
+  readonly artifactOutputDir?: string | null;
 }
 
 export const CAPSULE_CLI_HELP = [
@@ -211,6 +234,48 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
   const explicitDryRun = args.includes("--dry-run");
   const mode: "dry_run" | "live" =
     options.processMode ?? (explicitDryRun ? "dry_run" : explicitLive ? "live" : "dry_run");
+  const requirePmuFlag = args.includes("--require-pmu");
+  const emitBenchRecordFlag = args.includes("--bench-record");
+  let cliReps: number | undefined;
+  let cliRegime: BenchRegime | undefined;
+  let cliMaxColdPrefillSeconds: number | undefined;
+  let cliBaselineBinaryPath: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--reps" && args[i + 1]) {
+      const rawReps = args[++i];
+      const parsed = Number(rawReps);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        out(`ERROR: Invalid --reps value '${rawReps}' (expected positive integer)`);
+        return 1;
+      }
+      cliReps = parsed;
+    } else if (args[i] === "--regime" && args[i + 1]) {
+      const rawRegime = args[++i];
+      if (rawRegime !== "stochastic_wall_r5" && rawRegime !== "deterministic_pmu_r3") {
+        out(
+          `ERROR: Invalid --regime value '${rawRegime}' (expected 'stochastic_wall_r5' or 'deterministic_pmu_r3')`,
+        );
+        return 1;
+      }
+      cliRegime = rawRegime;
+    } else if (args[i] === "--max-cold-prefill-s") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --max-cold-prefill-s (expected positive finite number)");
+        return 1;
+      }
+      const rawMaxColdPrefill = args[++i];
+      const parsed = Number(rawMaxColdPrefill);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        out(
+          `ERROR: Invalid --max-cold-prefill-s value '${rawMaxColdPrefill}' (expected positive finite number)`,
+        );
+        return 1;
+      }
+      cliMaxColdPrefillSeconds = parsed;
+    } else if (args[i] === "--baseline-binary" && args[i + 1]) {
+      cliBaselineBinaryPath = args[++i];
+    }
+  }
 
   const hierarchyRootDir = Branded.unsafeFilePath("scripts/configs/hierarchy");
   const runtime = createCapsuleHexagonalRuntime({
@@ -220,6 +285,13 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
     telemetryJsonlPath: ".pi/harness-bridge/ctx-capsule-telemetry.jsonl",
     sdkOutputDir: "tools/ctx-capsule/exports/sdks",
     processMode: mode,
+    benchRunner: options.benchRunner,
+    artifactOutputDir: options.artifactOutputDir,
+    requirePmu: requirePmuFlag,
+    defaultReps: cliReps,
+    defaultRegime: cliRegime,
+    maxColdPrefillSeconds: cliMaxColdPrefillSeconds,
+    emitBenchRecordsToStdout: false,
   });
 
   // Load any saved templates from disk before creating the TUI component
@@ -242,6 +314,34 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
   let forceInteractiveTui = false;
   let nonInteractiveActionTaken = false;
   let probeTelemetryBeforeRender = false;
+  let hadCommandError = false;
+
+  const isErrorBanner = (banner: string): boolean =>
+    banner.startsWith("ADAPTER ERROR:") ||
+    banner.startsWith("ERROR:") ||
+    banner.startsWith("ERROR ");
+
+  const dispatchCliCommand = async (
+    cmd: Parameters<typeof component.dispatchCommandAsync>[0],
+  ): Promise<void> => {
+    await component.dispatchCommandAsync(cmd);
+    if (isErrorBanner(component.getState().statusBanner)) {
+      hadCommandError = true;
+    }
+  };
+
+  const emitNewBenchRecords = (prevReceiptsCount: number): void => {
+    if (!emitBenchRecordFlag) {
+      return;
+    }
+    const receipts = runtime.ptoAdapter.getReceiptsHistory();
+    if (receipts.length > prevReceiptsCount) {
+      const latest = receipts[receipts.length - 1];
+      for (const line of latest?.benchRecordJsonlLines ?? []) {
+        out(line);
+      }
+    }
+  };
 
   const probeAndIngestLive = async (): Promise<void> => {
     const st = component.getState();
@@ -262,7 +362,21 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === "--live" || arg === "--dry-run") {
+    if (
+      arg === "--live" ||
+      arg === "--dry-run" ||
+      arg === "--require-pmu" ||
+      arg === "--bench-record"
+    ) {
+      continue;
+    } else if (
+      (arg === "--reps" ||
+        arg === "--regime" ||
+        arg === "--max-cold-prefill-s" ||
+        arg === "--baseline-binary") &&
+      args[i + 1]
+    ) {
+      i++;
       continue;
     } else if (arg === "help" || arg === "--help" || arg === "-h") {
       out(CAPSULE_CLI_HELP);
@@ -282,12 +396,12 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       const maybeModel = args[i + 1];
       if (maybeModel && !maybeModel.startsWith("-")) {
         i++;
-        await component.dispatchCommandAsync({
+        await dispatchCliCommand({
           _tag: "SwitchActiveModel",
           modelId: Branded.unsafeModelId(maybeModel),
         });
       }
-      await component.dispatchCommandAsync({ _tag: "LaunchActiveInstance" });
+      await dispatchCliCommand({ _tag: "LaunchActiveInstance" });
       probeTelemetryBeforeRender = true;
       renderOnce = true;
       nonInteractiveActionTaken = true;
@@ -298,7 +412,7 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         maybeInst && !maybeInst.startsWith("-")
           ? Branded.unsafeInstanceId(args[++i])
           : st.activeInstanceId;
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "StopLlamaInstance",
         instanceId: targetId,
       });
@@ -306,12 +420,12 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       nonInteractiveActionTaken = true;
     } else if ((arg === "preset" || arg === "--template" || arg === "--preset") && args[i + 1]) {
       const presetId = Branded.unsafeTemplateId(args[++i]);
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "ApplyTemplate",
         templateId: presetId,
       });
       if (arg === "preset") {
-        await component.dispatchCommandAsync({ _tag: "SyncAllAgentSdks" });
+        await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
       }
       renderOnce = true;
       nonInteractiveActionTaken = true;
@@ -325,18 +439,18 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
           const schemaIdx = SETTINGS_SCHEMA.findIndex((s) => s.key === k);
           if (schemaIdx >= 0) {
             const opt = SETTINGS_SCHEMA[schemaIdx];
-            await component.dispatchCommandAsync({
+            await dispatchCliCommand({
               _tag: "SelectCategory",
               category: opt.category,
             });
             const catSettings = SETTINGS_SCHEMA.filter((s) => s.category === opt.category);
             const rowIdx = catSettings.findIndex((s) => s.key === k);
             if (rowIdx >= 0) {
-              await component.dispatchCommandAsync({
+              await dispatchCliCommand({
                 _tag: "SelectRowIndex",
                 rowIndex: rowIdx,
               });
-              await component.dispatchCommandAsync({
+              await dispatchCliCommand({
                 _tag: "SetSettingValue",
                 key: k,
                 value: v,
@@ -345,8 +459,8 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
           }
         }
       }
-      await component.dispatchCommandAsync({ _tag: "ExportHierarchicalToml" });
-      await component.dispatchCommandAsync({ _tag: "SyncAllAgentSdks" });
+      await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
+      await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "pto") {
@@ -356,15 +470,25 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         i++;
         ptoMode = maybeMode as PtoMode;
       }
-      await component.dispatchCommandAsync({
+      const prevReceiptsCount = runtime.ptoAdapter.getReceiptsHistory().length;
+      await dispatchCliCommand({
         _tag: "TriggerPtoTraceAndOptimize",
         mode: ptoMode,
+        executionMode: mode,
+        requirePmu: requirePmuFlag,
+        reps: cliReps,
+        regime: cliRegime,
+        maxColdPrefillSeconds: cliMaxColdPrefillSeconds,
+        ...(cliBaselineBinaryPath
+          ? { baselineBinaryPath: Branded.unsafeFilePath(cliBaselineBinaryPath) }
+          : {}),
       });
+      emitNewBenchRecords(prevReceiptsCount);
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "export-toml" || arg === "export") {
-      await component.dispatchCommandAsync({ _tag: "ExportHierarchicalToml" });
-      await component.dispatchCommandAsync({ _tag: "SyncAllAgentSdks" });
+      await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
+      await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "--render-once" || arg === "--print-frame") {
@@ -381,20 +505,20 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         "hardware_numa",
         "sampling_sdks",
       ] as const;
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "SelectCategory",
         category: categories[tabIdx],
       });
     } else if ((arg === "--switch-model" || arg === "--model") && args[i + 1]) {
       const modelId = Branded.unsafeModelId(args[++i]);
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "SwitchActiveModel",
         modelId,
       });
       nonInteractiveActionTaken = true;
     } else if (arg === "--port" && args[i + 1]) {
       const portStr = args[++i];
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "SetSettingValue",
         key: "instance_port",
         value: portStr,
@@ -402,7 +526,7 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       nonInteractiveActionTaken = true;
     } else if (arg === "--save-template" && args[i + 1]) {
       const rawId = args[++i];
-      await component.dispatchCommandAsync({
+      await dispatchCliCommand({
         _tag: "SaveCurrentAsTemplate",
         templateId: Branded.unsafeTemplateId(rawId),
         displayName: `Custom Template (${rawId})`,
@@ -410,14 +534,14 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       nonInteractiveActionTaken = true;
     } else if (arg === "--add-instance") {
       const nextCmd = buildNextAddInstanceCommand(component.getState());
-      await component.dispatchCommandAsync(nextCmd);
+      await dispatchCliCommand(nextCmd);
       nonInteractiveActionTaken = true;
     } else if (arg === "--replace-instance") {
       const maybeFlavor = args[i + 1];
       if (maybeFlavor && !maybeFlavor.startsWith("--")) {
         i++;
         const st = component.getState();
-        await component.dispatchCommandAsync({
+        await dispatchCliCommand({
           _tag: "ReplaceLlamaInstanceInPlace",
           instanceId: st.activeInstanceId,
           newEngineFlavor: maybeFlavor as LlamaEngineFlavor,
@@ -425,7 +549,7 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
           newModelId: st.activeModelId,
         });
       } else {
-        await component.dispatchCommandAsync(buildNextReplaceInstanceCommand(component.getState()));
+        await dispatchCliCommand(buildNextReplaceInstanceCommand(component.getState()));
       }
       nonInteractiveActionTaken = true;
     } else if (arg === "--pto-trace" || arg === "--pto-optimize") {
@@ -435,16 +559,26 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         i++;
         ptoMode = maybeMode as PtoMode;
       }
-      await component.dispatchCommandAsync({
+      const prevReceiptsCount = runtime.ptoAdapter.getReceiptsHistory().length;
+      await dispatchCliCommand({
         _tag: "TriggerPtoTraceAndOptimize",
         mode: ptoMode,
+        executionMode: mode,
+        requirePmu: requirePmuFlag,
+        reps: cliReps,
+        regime: cliRegime,
+        maxColdPrefillSeconds: cliMaxColdPrefillSeconds,
+        ...(cliBaselineBinaryPath
+          ? { baselineBinaryPath: Branded.unsafeFilePath(cliBaselineBinaryPath) }
+          : {}),
       });
+      emitNewBenchRecords(prevReceiptsCount);
       nonInteractiveActionTaken = true;
     } else if (arg === "--export-toml") {
-      await component.dispatchCommandAsync({ _tag: "ExportHierarchicalToml" });
+      await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
       nonInteractiveActionTaken = true;
     } else if (arg === "--sync-sdks") {
-      await component.dispatchCommandAsync({ _tag: "SyncAllAgentSdks" });
+      await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
       nonInteractiveActionTaken = true;
     } else if (arg === "screencast" || arg === "devtools" || arg === "--screencast") {
       const nextArg = args[i + 1];
@@ -483,11 +617,12 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
   }
 
   if (!forceInteractiveTui && (renderOnce || nonInteractiveActionTaken)) {
-    const snap = renderCapsuleFrameSnapshot(component.getState(), 136);
+    const finalState = component.getState();
+    const snap = renderCapsuleFrameSnapshot(finalState, 136);
     for (const line of snap.lines) {
       out(line);
     }
-    return 0;
+    return hadCommandError || isErrorBanner(finalState.statusBanner) ? 1 : 0;
   }
 
   await runInteractivePiTuiSession({

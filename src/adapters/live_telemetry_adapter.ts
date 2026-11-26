@@ -16,6 +16,11 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
+import {
+  type NormalizedLlamaUsage,
+  type RawLlamaUsagePayload,
+  normalizeLlamaUsageFields,
+} from "../domain/aa_benchmark.ts";
 import { type DomainError, Result } from "../domain/result.ts";
 import type { SystemTelemetry } from "../domain/types.ts";
 import type { LiveTelemetryProbePort } from "../ports/outbound.ts";
@@ -254,6 +259,12 @@ export function parseNvidiaSmiCsv(csvText: string | null): {
     vramTotalGiB: Number((totalMiB / 1024).toFixed(2)),
     gpuUtilPct: Math.round(utilPct),
   };
+}
+
+export function parseCompletionUsageAndTimings(
+  payload: RawLlamaUsagePayload,
+): NormalizedLlamaUsage {
+  return normalizeLlamaUsageFields(payload);
 }
 
 export class HttpNvidiaSmiTelemetryAdapter implements LiveTelemetryProbePort {

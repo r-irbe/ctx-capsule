@@ -86,7 +86,7 @@ export type DomainError =
     }
   | {
       readonly _tag: "PtoOptimizationError";
-      readonly stage: "trace" | "merge" | "compile" | "verify";
+      readonly stage: "trace" | "merge" | "compile" | "verify" | "benchmark" | "promote";
       readonly toolchain: string;
       readonly reason: string;
     };
@@ -130,7 +130,7 @@ export const DomainErrors = {
     return Object.freeze({ _tag: "SdkIntegrationError", harness, reason });
   },
   ptoOptimization(
-    stage: "trace" | "merge" | "compile" | "verify",
+    stage: "trace" | "merge" | "compile" | "verify" | "benchmark" | "promote",
     toolchain: string,
     reason: string,
   ): DomainError {

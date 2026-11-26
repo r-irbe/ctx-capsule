@@ -923,15 +923,189 @@ export function transition(
         profdataPath: Branded.unsafeFilePath(".pi/pto-profiles/merged.profdata"),
         optimizedBinaryPath,
         sharedLibsPaths,
+        ...(command.executionMode !== undefined ? { executionMode: command.executionMode } : {}),
+        ...(command.requirePmu !== undefined ? { requirePmu: command.requirePmu } : {}),
+        ...(command.reps !== undefined ? { reps: command.reps } : {}),
+        ...(command.regime !== undefined ? { regime: command.regime } : {}),
+        ...(command.maxColdPrefillSeconds !== undefined
+          ? { maxColdPrefillSeconds: command.maxColdPrefillSeconds }
+          : {}),
+        baselineBinaryPath: command.baselineBinaryPath ?? existing.binaryPath,
       });
+
+      const nextState: CapsuleControlState = Object.freeze({
+        ...state,
+        settingsValues: Object.freeze({
+          ...state.settingsValues,
+          pto_mode: mode,
+          pto_trace_workload: traceWorkload,
+          pto_toolchain: toolchain,
+          pto_target_linkage: targetLinkage,
+        }),
+        statusBanner: `Running PTO build & interleaved A/A benchmark (${mode} via ${toolchain}; awaiting evaluation receipt)...`,
+      });
+
+      const ptoEffect: DomainEffect = Object.freeze({
+        _tag: "RunPtoOptimizationEffect",
+        spec: ptoSpec,
+      });
+
+      const spanEffect: DomainEffect = Object.freeze({
+        _tag: "RecordTelemetrySpanEffect",
+        spanName: "capsule.pto.trace_and_optimize",
+        attributes: Object.freeze({
+          mode,
+          traceWorkload,
+          toolchain,
+          targetLinkage,
+          modelId: model.id,
+          instanceId: existing.id,
+          optimizedBinary: optimizedBinaryPath,
+          executionMode: command.executionMode ?? "default",
+          stage: "triggered",
+        }),
+        message: `Triggered PTO trace & A/A evaluation (${mode} / ${toolchain}) for ${existing.id}`,
+      });
+
+      return Result.ok({
+        state: nextState,
+        effects: [spanEffect, ptoEffect],
+      });
+    }
+
+    case "ApplyPtoEvaluationResult": {
+      const receipt = command.receipt;
+      const existing =
+        (receipt.instanceId
+          ? state.instances.find((i) => i.id === receipt.instanceId)
+          : undefined) ??
+        state.instances.find((i) => i.id === state.activeInstanceId) ??
+        state.instances[0];
+      const model =
+        state.models.find((m) => m.id === state.activeModelId) ?? state.models[0];
+
+      const allColdPrefillSlasPass = receipt.coldPrefillCacheReceipts.every(
+        (r) => r.within_cold_prefill_sla,
+      );
+      const reportAttached = receipt.benchReport !== null;
+      const reportModeIsLive =
+        receipt.benchReport !== null && receipt.benchReport.provenance.mode === "live";
+      const reportArms = receipt.benchReport ? Object.values(receipt.benchReport.arms) : [];
+      const reportParityPassed =
+        receipt.benchReport !== null &&
+        reportArms.length > 0 &&
+        reportArms.every((arm) => arm.parity.passed === true);
+      const reportPmuUnmultiplexed =
+        receipt.benchReport !== null &&
+        reportArms.length > 0 &&
+        reportArms.every((arm) =>
+          arm.slots.every(
+            (slot) =>
+              slot.pmu.multiplexed === false &&
+              !(
+                slot.pmu.perf_available === true &&
+                typeof slot.pmu.time_enabled_ns === "number" &&
+                (slot.pmu.time_enabled_ns === 0 ||
+                  (typeof slot.pmu.time_running_ns === "number" &&
+                    slot.pmu.time_running_ns < slot.pmu.time_enabled_ns))
+              ),
+          ),
+        );
+      const isPassingVerdict =
+        receipt.promotionVerdict === "PASS_SIGNIFICANT_IMPROVEMENT" ||
+        receipt.promotionVerdict === "PASS_DETERMINISTIC_DOMINANCE";
+      const reportVariantVerdict =
+        receipt.benchReport !== null
+          ? receipt.benchReport.comparisons_vs_baseline.variant_1?.verdict
+          : undefined;
+      const reportVerdictMatches =
+        isPassingVerdict && reportVariantVerdict === receipt.promotionVerdict;
+      const evalReceiptPassed =
+        receipt.evalReceipt !== null &&
+        receipt.evalReceipt.passed === true &&
+        receipt.evalReceipt.status === "passed" &&
+        receipt.evalReceipt.gates?.state === "proceed" &&
+        receipt.benchReport !== null &&
+        receipt.evalReceipt.subject?.run_id === receipt.benchReport.run_id &&
+        receipt.evalReceipt.subject?.verdict === receipt.promotionVerdict;
+
+      const canPromote =
+        receipt.executionMode === "live" &&
+        isPassingVerdict &&
+        !receipt.promotionBlocked &&
+        reportAttached &&
+        reportModeIsLive &&
+        reportParityPassed &&
+        reportPmuUnmultiplexed &&
+        reportVerdictMatches &&
+        evalReceiptPassed &&
+        allColdPrefillSlasPass;
+
+      if (!canPromote) {
+        const reason =
+          receipt.blockingReason ??
+          (!reportAttached
+            ? "Missing benchReport artifact in PtoOptimizationReceipt"
+            : !reportModeIsLive
+              ? "Non-live benchReport provenance.mode cannot promote"
+              : !allColdPrefillSlasPass
+                ? "Cold prefill SLA exceeded max_cold_prefill_seconds"
+                : !reportParityPassed
+                  ? "Parity oracle failed in benchReport"
+                  : !reportPmuUnmultiplexed
+                    ? "Multiplexed PMU counters block promotion"
+                    : !reportVerdictMatches
+                      ? `benchReport variant_1 verdict ('${String(reportVariantVerdict ?? "missing")}') does not match passing promotionVerdict ('${receipt.promotionVerdict}')`
+                      : !evalReceiptPassed
+                        ? "Missing, failed, or mismatched evalReceipt (passed=true, status='passed', gates.state='proceed', and matching subject.run_id/verdict required)"
+                        : receipt.executionMode !== "live"
+                          ? "Non-live executionMode cannot promote"
+                          : `Verdict '${receipt.promotionVerdict}' blocked promotion`);
+
+        const blockedState: CapsuleControlState = Object.freeze({
+          ...state,
+          statusBanner: `PTO BLOCKED [${receipt.promotionVerdict}]: ${reason}`,
+        });
+
+        const blockedSpan: DomainEffect = Object.freeze({
+          _tag: "RecordTelemetrySpanEffect",
+          spanName: "capsule.pto.evaluate_aa",
+          attributes: Object.freeze({
+            promoted: false,
+            verdict: receipt.promotionVerdict,
+            executionMode: receipt.executionMode,
+            aaNoiseFloorPct: receipt.aaNoiseFloorPct ?? -1,
+            instanceId: existing.id,
+          }),
+          message: `PTO promotion blocked [${receipt.promotionVerdict}]: ${reason}`,
+        });
+
+        return Result.ok({
+          state: blockedState,
+          effects: [blockedSpan],
+        });
+      }
+
+      // Extract measured prefill/decode tok/s from benchReport (never fabricated multipliers)
+      let measuredPrefillTokPerSec = state.metrics.prefillSpeedTokPerSec;
+      let measuredDecodeTokPerSec = state.metrics.decodeSpeedTokPerSec;
+      const variantSlots = receipt.benchReport?.arms.variant_1?.slots ?? [];
+      for (const slot of variantSlots) {
+        if (slot.samples.higher_is_better && slot.samples.primary_metric === "tok_per_s" && slot.stats.median > 0) {
+          if (slot.slot_id.includes("pp") || slot.slot_id.includes("prefill")) {
+            measuredPrefillTokPerSec = Number(slot.stats.median.toFixed(2));
+          } else if (slot.slot_id.includes("tg") || slot.slot_id.includes("decode")) {
+            measuredDecodeTokPerSec = Number(slot.stats.median.toFixed(2));
+          }
+        }
+      }
 
       const replacedInstance: LlamaInstanceSpec = Object.freeze({
         ...existing,
         engineFlavor: "ik_llama_pto_lto",
-        binaryPath: optimizedBinaryPath,
+        binaryPath: receipt.optimizedBinaryPath,
         modelId: model.id,
         status: "healthy",
-        pid: (existing.pid ?? 41800) + 200,
         lastReplacedFromBinary: `${existing.engineFlavor}:${existing.binaryPath}`,
       });
 
@@ -944,23 +1118,18 @@ export function transition(
         instances: nextInstances,
         settingsValues: Object.freeze({
           ...state.settingsValues,
-          pto_mode: mode,
-          pto_trace_workload: traceWorkload,
-          pto_toolchain: toolchain,
-          pto_target_linkage: targetLinkage,
+          pto_mode: receipt.mode,
+          pto_trace_workload: receipt.traceWorkload,
+          pto_toolchain: receipt.toolchain,
+          pto_target_linkage: receipt.targetLinkage,
           engine_flavor: "ik_llama_pto_lto",
         }),
         metrics: Object.freeze({
           ...state.metrics,
-          prefillSpeedTokPerSec: Number((state.metrics.prefillSpeedTokPerSec * 1.094).toFixed(2)),
-          decodeSpeedTokPerSec: Number((state.metrics.decodeSpeedTokPerSec * 1.078).toFixed(2)),
+          prefillSpeedTokPerSec: measuredPrefillTokPerSec,
+          decodeSpeedTokPerSec: measuredDecodeTokPerSec,
         }),
-        statusBanner: `PTO Fine-Tuned (${mode} via ${toolchain}) & In-Place Swapped '${existing.id}' -> ik_llama_pto_lto (${optimizedBinaryPath})`,
-      });
-
-      const ptoEffect: DomainEffect = Object.freeze({
-        _tag: "RunPtoOptimizationEffect",
-        spec: ptoSpec,
+        statusBanner: `PTO PROMOTED [${receipt.promotionVerdict}] (${receipt.mode} via ${receipt.toolchain}) -> '${existing.id}' (${receipt.optimizedBinaryPath})`,
       });
 
       const cliArgs = buildLlamaServerCliArgs(model, replacedInstance, nextState.settingsValues);
@@ -982,24 +1151,23 @@ export function transition(
         return Result.err(exportEffect.error);
       }
 
-      const spanEffect: DomainEffect = Object.freeze({
+      const promotedSpan: DomainEffect = Object.freeze({
         _tag: "RecordTelemetrySpanEffect",
-        spanName: "capsule.pto.trace_and_optimize",
+        spanName: "capsule.pto.evaluate_aa",
         attributes: Object.freeze({
-          mode,
-          traceWorkload,
-          toolchain,
-          targetLinkage,
-          modelId: model.id,
+          promoted: true,
+          verdict: receipt.promotionVerdict,
+          executionMode: receipt.executionMode,
+          aaNoiseFloorPct: receipt.aaNoiseFloorPct ?? 0,
           instanceId: existing.id,
-          optimizedBinary: optimizedBinaryPath,
+          optimizedBinary: receipt.optimizedBinaryPath,
         }),
-        message: `PTO trace & optimize (${mode} / ${toolchain}) -> swapped ${existing.id} to ik_llama_pto_lto`,
+        message: `PTO A/A gate passed [${receipt.promotionVerdict}] -> promoted ${existing.id} to ik_llama_pto_lto`,
       });
 
       return Result.ok({
         state: nextState,
-        effects: [spanEffect, ptoEffect, replaceEffect, exportEffect.value],
+        effects: [promotedSpan, replaceEffect, exportEffect.value],
       });
     }
 

@@ -15,6 +15,13 @@ import {
   type ProfileId,
   type TemplateId,
 } from "./result.ts";
+import type {
+  AaGateVerdict,
+  BenchRegime,
+  BenchReportV1,
+  ColdPrefillCacheReceipt,
+  EvalReceiptV1,
+} from "./aa_benchmark.ts";
 
 export type CategoryId =
   | "models_templates"
@@ -103,6 +110,12 @@ export interface PtoTraceAndBuildSpec {
   readonly profdataPath: FilePath;
   readonly optimizedBinaryPath: FilePath;
   readonly sharedLibsPaths: readonly FilePath[];
+  readonly executionMode?: "dry_run" | "live";
+  readonly requirePmu?: boolean;
+  readonly reps?: number;
+  readonly regime?: BenchRegime;
+  readonly maxColdPrefillSeconds?: number;
+  readonly baselineBinaryPath?: FilePath;
 }
 
 export interface PtoOptimizationReceipt {
@@ -115,10 +128,8 @@ export interface PtoOptimizationReceipt {
   readonly profdataPath: FilePath;
   readonly optimizedBinaryPath: FilePath;
   readonly sharedLibsPaths: readonly FilePath[];
-  // Measured A/B deltas are NOT claimed by the adapter (2026-10-28 honesty
-  // fix): the previous hardcoded 34.8/41.2/52.6/9.4/7.8 receipts were never
-  // measured by this adapter. Fields are nullable: null = not measured here
-  // (compute A/B numbers via llama-bench comparing base vs build-pto binaries).
+  // Measured A/B deltas are populated ONLY from live interleaved A/A + variant
+  // benchmark runs; null when not measured (e.g. dry_run or PMU unavailable).
   readonly branchMissReductionPct: number | null;
   readonly l1iMissReductionPct: number | null;
   readonly itlbMissReductionPct: number | null;
@@ -129,6 +140,17 @@ export interface PtoOptimizationReceipt {
   // ran, it does not drive the compiler itself.
   readonly cflagsProfile: string;
   readonly ldflagsProfile: string;
+  readonly instanceId?: InstanceId;
+  readonly baselineBinarySha256?: string | null;
+  readonly variantBinarySha256?: string | null;
+  readonly promotionBlocked: boolean;
+  readonly promotionVerdict: AaGateVerdict;
+  readonly blockingReason: string | null;
+  readonly aaNoiseFloorPct: number | null;
+  readonly benchReport: BenchReportV1 | null;
+  readonly evalReceipt: EvalReceiptV1 | null;
+  readonly coldPrefillCacheReceipts: readonly ColdPrefillCacheReceipt[];
+  readonly benchRecordJsonlLines: readonly string[];
 }
 
 export type CapsuleTelemetrySpanName =
@@ -143,6 +165,7 @@ export type CapsuleTelemetrySpanName =
   | "capsule.fleet.stop_instance"
   | "capsule.sdk.sync_harnesses"
   | "capsule.pto.trace_and_optimize"
+  | "capsule.pto.evaluate_aa"
   | "capsule.telemetry.probe_live";
 
 export type LlamaInstanceStatus = "stopped" | "starting" | "healthy" | "replacing" | "degraded";
@@ -364,7 +387,18 @@ export type DomainCommand =
     }
   | { readonly _tag: "StopLlamaInstance"; readonly instanceId: InstanceId }
   | { readonly _tag: "SelectActiveInstance"; readonly instanceId: InstanceId }
-  | { readonly _tag: "TriggerPtoTraceAndOptimize"; readonly mode?: PtoMode; readonly traceWorkload?: PtoTraceWorkload }
+  | {
+      readonly _tag: "TriggerPtoTraceAndOptimize";
+      readonly mode?: PtoMode;
+      readonly traceWorkload?: PtoTraceWorkload;
+      readonly executionMode?: "dry_run" | "live";
+      readonly requirePmu?: boolean;
+      readonly reps?: number;
+      readonly regime?: BenchRegime;
+      readonly maxColdPrefillSeconds?: number;
+      readonly baselineBinaryPath?: FilePath;
+    }
+  | { readonly _tag: "ApplyPtoEvaluationResult"; readonly receipt: PtoOptimizationReceipt }
   | { readonly _tag: "IngestLiveTelemetry"; readonly telemetry: SystemTelemetry }
   | { readonly _tag: "ExportHierarchicalToml" }
   | { readonly _tag: "SyncAllAgentSdks" }
@@ -1158,7 +1192,7 @@ export const SETTINGS_SCHEMA: readonly SettingOptionSpec[] = Object.freeze([
     ],
     choiceDescriptions: Object.freeze({
       ik_llama_pto_lto:
-        "E5 Production Binary (build-pto/bin/llama-server): Clang-21 IRPGO + ThinLTO + Machine Function Splitting (-34.8% branch misses, +9.4% prefill).",
+        "E5 Production Binary (build-pto/bin/llama-server): Clang-21 IRPGO + ThinLTO + Machine Function Splitting (A/A-gated promotion via bench-report-v1).",
       ik_llama_rust_ffi:
         "E4 Hybrid Binary (build/bin/llama-server): C++20/CUDA sm_89 + Rust/Lean 4 FFI superblock & storage NUMA engine.",
       ik_llama_opt:
@@ -1876,7 +1910,7 @@ export const SETTINGS_SCHEMA: readonly SettingOptionSpec[] = Object.freeze([
       "        +---> [Phase 3: -fprofile-use -fsplit-machine-functions -flto=thin]",
     ],
     impact: "Finetunes llama-server & libggml/libllama via Clang-21 IRPGO, Machine Function Splitting, and ThinLTO.",
-    pros: ["-34.8% branch misses, -41.2% L1-icache misses, +9.4% prefill, +7.8% CPU MoE decode"],
+    pros: ["Promotes to ik_llama_pto_lto only after live interleaved A/A bench-report-v1 significance and cold-prefill SLA pass"],
     cons: ["Requires one profile sweep or continuous live-daemon counter sync before rebuild"],
     fitRule: "FIT: Use irpgo_thinlto_split or cs_irpgo_2stage; press [p] to run PTO Tune & Swap.",
   },

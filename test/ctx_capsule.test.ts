@@ -481,7 +481,10 @@ describe("Tier 2: Universal Stdio JSON-RPC 2.0 MCP Server (ctx_capsule_mcp_serve
       assert.equal(syncData.syncedHarnesses.length, 7);
       assert.equal(syncData.syncedHarnesses.includes("weftd"), true);
 
-      // 7. capsule_pto_tune
+      // 7. capsule_pto_tune (dry_run must block promotion and preserve null deltas)
+      const beforePtoInst = server.getState().instances.find(
+        (i) => i.id === server.getState().activeInstanceId,
+      )!;
       const ptoResp = await server.handleJsonRpcRequest({
         jsonrpc: "2.0",
         id: 7,
@@ -490,14 +493,42 @@ describe("Tier 2: Universal Stdio JSON-RPC 2.0 MCP Server (ctx_capsule_mcp_serve
           name: "capsule_pto_tune",
           arguments: {
             mode: "irpgo_thinlto_split",
+            executionMode: "dry_run",
           },
         },
       });
       const ptoData = JSON.parse((ptoResp?.result as { content: Array<{ text: string }> }).content[0].text) as {
-        ptoReceipt: { branchMissReductionPct: number | null; cflagsProfile: string };
+        activeInstance: { engineFlavor: string; lastReplacedFromBinary: string | null };
+        ptoReceipt: {
+          branchMissReductionPct: number | null;
+          cflagsProfile: string;
+          promotionBlocked: boolean;
+          promotionVerdict: string;
+          benchReport: {
+            provenance: Record<string, unknown> & { mode: string };
+            comparisons_vs_baseline: Record<string, unknown>;
+          } | null;
+          evalReceipt: {
+            passed: boolean;
+            status: string;
+            provenance: { evaluation_mode?: string };
+            gates: { state: string };
+          } | null;
+        };
       };
       assert.equal(ptoData.ptoReceipt.branchMissReductionPct, null);
       assert.equal(ptoData.ptoReceipt.cflagsProfile.includes("-O3"), true);
+      assert.equal(ptoData.ptoReceipt.promotionBlocked, true);
+      assert.equal(ptoData.ptoReceipt.promotionVerdict, "REJECTED_NON_LIVE_MODE");
+      assert.equal(ptoData.ptoReceipt.benchReport?.provenance.mode, "advisory");
+      assert.equal("mode_reason" in (ptoData.ptoReceipt.benchReport?.provenance ?? {}), false);
+      assert.deepEqual(ptoData.ptoReceipt.benchReport?.comparisons_vs_baseline, {});
+      assert.equal(ptoData.ptoReceipt.evalReceipt?.passed, false);
+      assert.equal(ptoData.ptoReceipt.evalReceipt?.status, "rejected");
+      assert.equal(ptoData.ptoReceipt.evalReceipt?.provenance.evaluation_mode, "advisory:dry_run");
+      assert.equal(ptoData.ptoReceipt.evalReceipt?.gates.state, "sealed");
+      assert.equal(ptoData.activeInstance.engineFlavor, beforePtoInst.engineFlavor);
+      assert.equal(ptoData.activeInstance.lastReplacedFromBinary, beforePtoInst.lastReplacedFromBinary);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }

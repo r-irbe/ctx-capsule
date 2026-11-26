@@ -249,7 +249,31 @@ export function createCapsulePiExtension(
     }
     currentState = res.value.state;
     if (res.value.effects.length > 0) {
-      await runtime.interpreter.interpretEffects(res.value.effects, currentState);
+      const execRes = await runtime.interpreter.interpretEffects(res.value.effects, currentState);
+      if (execRes.isErr()) {
+        throw new Error(DomainErrors.format(execRes.error));
+      }
+      for (const rec of execRes.value) {
+        if (rec._tag === "PtoOptimized") {
+          const evalRes = transition(currentState, {
+            _tag: "ApplyPtoEvaluationResult",
+            receipt: rec.receipt,
+          });
+          if (evalRes.isErr()) {
+            throw new Error(DomainErrors.format(evalRes.error));
+          }
+          currentState = evalRes.value.state;
+          if (evalRes.value.effects.length > 0) {
+            const evalExecRes = await runtime.interpreter.interpretEffects(
+              evalRes.value.effects,
+              currentState,
+            );
+            if (evalExecRes.isErr()) {
+              throw new Error(DomainErrors.format(evalExecRes.error));
+            }
+          }
+        }
+      }
     }
     return currentState;
   };

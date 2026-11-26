@@ -834,9 +834,39 @@ export class CapsulePiTuiComponent implements Component {
     const effects = result.value.effects;
 
     if (this.interpreter && effects.length > 0) {
-      void this.interpreter.interpretEffects(effects, this.state).then((execRes) => {
+      void this.interpreter.interpretEffects(effects, this.state).then(async (execRes) => {
         if (execRes.isOk()) {
           this.executionReceipts.push(...execRes.value);
+          for (const rec of execRes.value) {
+            if (rec._tag === "PtoOptimized") {
+              const evalRes = transition(this.state, {
+                _tag: "ApplyPtoEvaluationResult",
+                receipt: rec.receipt,
+              });
+              if (evalRes.isOk()) {
+                this.state = evalRes.value.state;
+                if (evalRes.value.effects.length > 0) {
+                  const evalExec = await this.interpreter!.interpretEffects(
+                    evalRes.value.effects,
+                    this.state,
+                  );
+                  if (evalExec.isOk()) {
+                    this.executionReceipts.push(...evalExec.value);
+                  } else {
+                    this.state = Object.freeze({
+                      ...this.state,
+                      statusBanner: `ADAPTER ERROR: ${DomainErrors.format(evalExec.error)}`,
+                    });
+                  }
+                }
+              } else {
+                this.state = Object.freeze({
+                  ...this.state,
+                  statusBanner: `ERROR: ${DomainErrors.format(evalRes.error)}`,
+                });
+              }
+            }
+          }
           if (this.telemetry) {
             this.state = Object.freeze({
               ...this.state,
@@ -873,6 +903,36 @@ export class CapsulePiTuiComponent implements Component {
       const execRes = await this.interpreter.interpretEffects(effects, this.state);
       if (execRes.isOk()) {
         this.executionReceipts.push(...execRes.value);
+        for (const rec of execRes.value) {
+          if (rec._tag === "PtoOptimized") {
+            const evalRes = transition(this.state, {
+              _tag: "ApplyPtoEvaluationResult",
+              receipt: rec.receipt,
+            });
+            if (evalRes.isOk()) {
+              this.state = evalRes.value.state;
+              if (evalRes.value.effects.length > 0) {
+                const evalExec = await this.interpreter.interpretEffects(
+                  evalRes.value.effects,
+                  this.state,
+                );
+                if (evalExec.isOk()) {
+                  this.executionReceipts.push(...evalExec.value);
+                } else {
+                  this.state = Object.freeze({
+                    ...this.state,
+                    statusBanner: `ADAPTER ERROR: ${DomainErrors.format(evalExec.error)}`,
+                  });
+                }
+              }
+            } else {
+              this.state = Object.freeze({
+                ...this.state,
+                statusBanner: `ERROR: ${DomainErrors.format(evalRes.error)}`,
+              });
+            }
+          }
+        }
         if (this.telemetry) {
           this.state = Object.freeze({
             ...this.state,

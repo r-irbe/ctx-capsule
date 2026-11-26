@@ -7,6 +7,14 @@
  * `Promise<Result<T, DomainError>>`. Zero uncaught exceptions cross port boundaries.
  */
 
+import type {
+  AaPromotionGateResult,
+  BenchRegime,
+  BenchReportV1,
+  ColdPrefillCacheReceipt,
+  ColdPrefillProbeSample,
+  EvalReceiptV1,
+} from "../domain/aa_benchmark.ts";
 import type { DomainError, FilePath, InstanceId, Result } from "../domain/result.ts";
 import type { HierarchicalTomlBundle } from "../domain/toml_hierarchy.ts";
 import type {
@@ -136,6 +144,91 @@ export interface AgentSdkBridgePort {
     activeInstance: LlamaInstanceSpec,
     resolvedSettings: Readonly<Record<string, string>>,
   ): Promise<Result<AgentSdkSyncReceipt, DomainError>>;
+}
+
+export interface AaBenchmarkSlotDef {
+  readonly slot_id: string;
+  readonly params: Readonly<Record<string, number | string | boolean>>;
+  readonly primary_metric: string;
+  readonly higher_is_better: boolean;
+}
+
+export interface AaBenchmarkSlotProbeResult {
+  readonly raw_value: number;
+  readonly twin_value?: number;
+  readonly wall_ns?: number | null;
+  readonly parity_passed?: boolean;
+  readonly cold_sample?: ColdPrefillProbeSample;
+  readonly warm_sample?: ColdPrefillProbeSample;
+  readonly pmu?: {
+    readonly perf_available: boolean;
+    readonly multiplexed: boolean;
+    readonly instructions: number | null;
+    readonly cycles: number | null;
+    readonly time_enabled_ns: number | null;
+    readonly time_running_ns: number | null;
+    readonly page_faults: number | null;
+    readonly branch_misses: number | null;
+    readonly llc_load_misses: number | null;
+    readonly dtlb_load_misses: number | null;
+    readonly errno: number;
+    readonly branches?: number | null;
+  };
+  readonly disturbance?: {
+    readonly minor_faults: number;
+    readonly major_faults: number;
+    readonly voluntary_ctx: number;
+    readonly involuntary_ctx: number;
+    readonly migrated: boolean;
+    readonly cpu_id?: number | null;
+    readonly vm_hwm_kb?: number | null;
+    readonly numa_local_hit_pct?: number | null;
+    readonly cpu_temp_c?: number | null;
+    readonly gpu_temp_c?: number | null;
+  };
+}
+
+export interface AaBenchmarkRunRequest {
+  readonly executionMode: "dry_run" | "live";
+  readonly toolchain: string;
+  readonly cflagsProfile: string;
+  readonly baselineBinaryPath: string;
+  readonly variantBinaryPath: string;
+  readonly reps?: number;
+  readonly regime?: BenchRegime;
+  readonly requirePmu?: boolean;
+  readonly maxColdPrefillSeconds?: number;
+  readonly perSlotRegressionLimitPct?: number;
+  readonly pairedDifferential?: boolean;
+  readonly parityByArm?: Readonly<Record<string, { readonly passed: boolean; readonly oracle?: string; readonly alloc_bytes?: number | null }>>;
+  readonly slots?: readonly AaBenchmarkSlotDef[];
+  readonly artifactOutputDir?: string | null;
+  readonly serverUrlByArm?: Readonly<Record<string, string>>;
+  readonly emitBenchRecordsToStdout?: boolean;
+}
+
+export interface AaBenchmarkRunOutput {
+  readonly benchReport: BenchReportV1;
+  readonly evalReceipt: EvalReceiptV1;
+  readonly gateResult: AaPromotionGateResult;
+  readonly coldPrefillCacheReceipts: readonly ColdPrefillCacheReceipt[];
+  readonly benchRecordJsonlLines: readonly string[];
+  readonly baselineBinarySha256: string | null;
+  readonly variantBinarySha256: string | null;
+  readonly artifactDir: string | null;
+  readonly measuredDeltas: {
+    readonly branchMissReductionPct: number | null;
+    readonly l1iMissReductionPct: number | null;
+    readonly itlbMissReductionPct: number | null;
+    readonly prefillSpeedupPct: number | null;
+    readonly decodeSpeedupPct: number | null;
+  };
+}
+
+export interface BenchmarkRunnerPort {
+  runInterleavedAaBenchmark(
+    request: AaBenchmarkRunRequest,
+  ): Promise<Result<AaBenchmarkRunOutput, DomainError>>;
 }
 
 export interface PtoOptimizationPort {

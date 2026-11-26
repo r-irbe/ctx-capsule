@@ -123,7 +123,7 @@ export const CAPSULE_TELEMETRY_SCHEMA = defineTelemetrySchema({
       status: { default: "ok", errorWhen: "SDK config write failed" },
     },
     "capsule.pto.trace_and_optimize": {
-      description: "Profile-Targeted Optimization (PTO / IRPGO + ThinLTO + Machine Split) executed and swapped",
+      description: "Profile-Targeted Optimization (PTO / IRPGO + ThinLTO + Machine Split) triggered",
       parents: { kind: "any" },
       startAttributes: {
         message: { type: "string", required: true, description: "PTO optimization summary" },
@@ -132,6 +132,28 @@ export const CAPSULE_TELEMETRY_SCHEMA = defineTelemetrySchema({
         status: { type: "string", description: "PTO optimization status" },
       },
       status: { default: "ok", errorWhen: "PTO trace, llvm-profdata merge, or ThinLTO build failed" },
+    },
+    "capsule.pto.evaluate_aa": {
+      description: "Interleaved A/A noise-floor & cold-prefill SLA promotion gate evaluated",
+      parents: { kind: "any" },
+      startAttributes: {
+        message: { type: "string", required: true, description: "A/A evaluation gate outcome" },
+      },
+      endAttributes: {
+        status: { type: "string", description: "A/A evaluation status" },
+      },
+      status: { default: "ok", errorWhen: "A/A evaluation failed or benchmark errored" },
+    },
+    "capsule.telemetry.probe_live": {
+      description: "Live llama-server and GPU telemetry probe executed",
+      parents: { kind: "any" },
+      startAttributes: {
+        message: { type: "string", required: true, description: "Telemetry probe summary" },
+      },
+      endAttributes: {
+        status: { type: "string", description: "Telemetry probe status" },
+      },
+      status: { default: "ok", errorWhen: "Telemetry probe failed" },
     },
   },
 });
@@ -270,6 +292,12 @@ export class PiCapsuleTelemetryAdapter implements CapsuleTelemetryPort {
             break;
           case "capsule.pto.trace_and_optimize":
             await this.startTypedSpan("capsule.pto.trace_and_optimize", spanAttrs, spanCallback);
+            break;
+          case "capsule.pto.evaluate_aa":
+            await this.startTypedSpan("capsule.pto.evaluate_aa", spanAttrs, spanCallback);
+            break;
+          case "capsule.telemetry.probe_live":
+            await this.startTypedSpan("capsule.telemetry.probe_live", spanAttrs, spanCallback);
             break;
         }
 
