@@ -35,7 +35,8 @@
   ],
   "scripts": {
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:contracts": "scripts/init-sparse-submodules.sh check && CTX_CAPSULE_VALIDATE_CONTRACTS=1 node --experimental-strip-types --test --test-name-pattern='validates live-promoted' test/aa_bench.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-telemetry": "*",

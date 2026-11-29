@@ -9,6 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   type BenchArmReport,
@@ -1186,65 +1187,17 @@ describe("G-06 PMU Policy & End-to-End capsule_pto_tune Integration", () => {
       await fs.writeFile(dryBenchPath, JSON.stringify(dryOut.benchReport, null, 2), "utf8");
       await fs.writeFile(dryEvalPath, JSON.stringify(dryOut.evalReceipt, null, 2), "utf8");
 
-      // 3. Validate against M5.1a Draft-07 schemas + semantic validator + bench-lab Python validators
-      const contractsDir = "/home/radu/code/worktrees/lifecycle-guard-contracts";
-      const benchLabDir = "/home/radu/code/bench-lab";
-      const hasContracts = await fs
-        .stat(path.join(contractsDir, "schemas", "bench-report.v1.json"))
-        .then(() => true)
-        .catch(() => false);
-      const hasBenchLab = await fs
-        .stat(path.join(benchLabDir, "schemas", "bench-report-v1.schema.json"))
-        .then(() => true)
-        .catch(() => false);
-
-      if (hasContracts && hasBenchLab) {
-        const liveBenchPath = path.join(liveOut.artifactDir!, "bench-report.json");
-        const liveEvalPath = path.join(liveOut.artifactDir!, "eval-receipt.json");
-        const liveJsonlPath = path.join(liveOut.artifactDir!, "bench-records.jsonl");
-        const liveTsvPath = path.join(liveOut.artifactDir!, "raw-samples.tsv");
-
-        const pyScript = [
-          "import json, sys",
-          "from pathlib import Path",
-          `sys.path.insert(0, ${JSON.stringify(benchLabDir)})`,
-          `sys.path.insert(0, ${JSON.stringify(path.join(contractsDir, "test"))})`,
-          "from jsonschema import Draft7Validator, FormatChecker",
-          "from benchlab.schema import assert_valid_report, validate_bench_record",
-          "from benchlab.bundle import RAW_SAMPLES_COLUMNS",
-          "from test_schemas import EcmaDraft7Validator, FORMAT_CHECKER, validate_semantic",
-          `br_v1 = json.loads(Path(${JSON.stringify(path.join(contractsDir, "schemas", "bench-report.v1.json"))}).read_text())`,
-          `er_v1 = json.loads(Path(${JSON.stringify(path.join(contractsDir, "schemas", "eval-receipt.v1.json"))}).read_text())`,
-          `bl_schema = json.loads(Path(${JSON.stringify(path.join(benchLabDir, "schemas", "bench-report-v1.schema.json"))}).read_text())`,
-          "for label, br_p, er_p, req_live in [",
-          `  ('live', ${JSON.stringify(liveBenchPath)}, ${JSON.stringify(liveEvalPath)}, True),`,
-          `  ('dry_run', ${JSON.stringify(dryBenchPath)}, ${JSON.stringify(dryEvalPath)}, False),`,
-          "]:",
-          "  br = json.loads(Path(br_p).read_text())",
-          "  er = json.loads(Path(er_p).read_text())",
-          "  errs = list(EcmaDraft7Validator(br_v1, format_checker=FORMAT_CHECKER).iter_errors(br))",
-          "  assert not errs, f'{label} bench-report.v1.json errors: {errs}'",
-          "  errs_bl = list(Draft7Validator(bl_schema, format_checker=FormatChecker()).iter_errors(br))",
-          "  assert not errs_bl, f'{label} bench-lab schema errors: {errs_bl}'",
-          "  sem_errs = validate_semantic('bench-report.v1', br, require_live=req_live)",
-          "  assert not sem_errs, f'{label} bench-report semantic errors: {sem_errs}'",
-          "  assert_valid_report(br, require_live=req_live)",
-          "  er_errs = list(EcmaDraft7Validator(er_v1, format_checker=FORMAT_CHECKER).iter_errors(er))",
-          "  assert not er_errs, f'{label} eval-receipt.v1.json errors: {er_errs}'",
-          "  er_sem = validate_semantic('eval-receipt.v1', er)",
-          "  assert not er_sem, f'{label} eval-receipt semantic errors: {er_sem}'",
-          `tsv_header = Path(${JSON.stringify(liveTsvPath)}).read_text().splitlines()[0].split('\\t')`,
-          "assert tuple(tsv_header) == RAW_SAMPLES_COLUMNS, f'TSV mismatch: {tsv_header}'",
-          `for line in Path(${JSON.stringify(liveJsonlPath)}).read_text().splitlines():`,
-          "  if line.strip():",
-          "    rec_errs = validate_bench_record(line)",
-          "    assert not rec_errs, f'BENCH_RECORD error: {rec_errs}'",
-          "print('ALL_VALIDATIONS_OK')",
-        ].join("\n");
-
-        const { stdout } = await execFileAsync("python3", ["-c", pyScript], {
-          timeout: 15000,
-        });
+      if (process.env.CTX_CAPSULE_VALIDATE_CONTRACTS === "1") {
+        const validator = new URL("./validate_benchmark_contracts.py", import.meta.url);
+        const owner = new URL("../vendor/lifecycle-guard/", import.meta.url);
+        const liveDir = liveOut.artifactDir!;
+        const { stdout } = await execFileAsync("python3", [
+          "-B",
+          fileURLToPath(validator),
+          fileURLToPath(owner),
+          liveDir,
+          dryDir,
+        ], { timeout: 15000 });
         assert.match(stdout, /ALL_VALIDATIONS_OK/);
       }
     } finally {

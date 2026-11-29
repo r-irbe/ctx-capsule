@@ -117,3 +117,19 @@ Apache-2.0
 [^simhash]: **SimHash-64**: A fast locality-sensitive hash that gives similar text chunks nearly identical 64-bit fingerprints so near-duplicates can be spotted in nanoseconds.
 [^fuse8]: **Binary Fuse8 Filter**: A compact probabilistic data structure (using ~1.125 bytes per entry) that tests whether a context chunk has already been seen.
 [^maxsim]: **MaxSim Scoring**: A relevance ranking method that scores how strongly a chunk matches the exact function, class, and variable names in your query.
+
+### Benchmark contract checks
+
+Initialize the pinned contract checkout with
+`scripts/init-sparse-submodules.sh init`. With Python `pytest` and
+`jsonschema` available, run `npm run test:contracts` to validate
+the benchmark and evaluation artifacts against the pinned owner.
+The dedicated test uses an offline pin check and the owner's Draft-07
+and semantic validators. Set `BENCH_LAB_TEST_ROOT` to an explicit
+bench-lab checkout to also check the emitted bundle and record formats
+against bench-lab. The ordinary runtime and test suite retain their
+existing dependency requirements.
+
+Use `scripts/init-sparse-submodules.sh audit` to check the checkout,
+or `scripts/init-sparse-submodules.sh bump <sha>` to update the
+manifest and Gitlink together.
