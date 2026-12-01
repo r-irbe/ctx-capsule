@@ -33,7 +33,44 @@ export interface HierarchicalTomlBundle {
 }
 
 function escapeTomlString(raw: string): string {
-  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return raw
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t");
+}
+
+function stripTomlLineComment(line: string): string {
+  let inDoubleQuotes = false;
+  let inSingleQuotes = false;
+  let escaped = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inDoubleQuotes) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDoubleQuotes = false;
+      }
+    } else if (inSingleQuotes) {
+      if (ch === "'") {
+        inSingleQuotes = false;
+      }
+    } else {
+      if (ch === '"') {
+        inDoubleQuotes = true;
+      } else if (ch === "'") {
+        inSingleQuotes = true;
+      } else if (ch === "#") {
+        return line.slice(0, i).trim();
+      }
+    }
+  }
+  return line.trim();
 }
 
 function formatTomlValue(val: string | number | boolean | readonly string[]): string {
@@ -428,7 +465,7 @@ export function parseLayeredTomlDocument(
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
-    const stripped = rawLines[i].replace(/#.*$/, "").trim();
+    const stripped = stripTomlLineComment(rawLines[i]);
     if (stripped.length === 0) {
       continue;
     }
@@ -459,7 +496,18 @@ export function parseLayeredTomlDocument(
     const key = stripped.slice(0, eqIdx).trim();
     let rawVal = stripped.slice(eqIdx + 1).trim();
     if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
-      rawVal = rawVal.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      rawVal = rawVal.slice(1, -1).replace(/\\([\\"nrt])/g, (_m, esc: string) => {
+        switch (esc) {
+          case "n":
+            return "\n";
+          case "r":
+            return "\r";
+          case "t":
+            return "\t";
+          default:
+            return esc;
+        }
+      });
     }
     sections[currentSection][key] = rawVal;
   }
@@ -473,22 +521,28 @@ export function parseLayeredTomlDocument(
  * `-fidx`, `-dsa -dsatk 1024`, `--defer-ple`, DSpark + `ngram-mod` speculative chain, and UNREAL evidence filter).
  */
 /**
- * Default model checkpoint root -- matches the `LLAMA_MODEL_ROOT` convention used
- * by `scripts/launch_*.sh`. Overridable via env `LLAMA_MODEL_ROOT` or the
- * `model_root` resolved setting.
+ * Default portable model checkpoint root.
+ * Overridable via `resolved.model_root`, `LLAMA_MODEL_ROOT`, or `CTX_CAPSULE_MODEL_ROOT`.
  */
-const DEFAULT_MODEL_ROOT = "/home/radu/vm/llm";
+export const DEFAULT_MODEL_ROOT = "./models";
 
-function resolveModelFilePath(
+export function resolveModelFilePath(
   raw: string,
   resolved: Readonly<Record<string, string>>,
 ): string {
   if (raw.startsWith("/")) {
     return raw;
   }
-  const envRoot = typeof process !== "undefined" ? process.env?.LLAMA_MODEL_ROOT : undefined;
-  const root = resolved.model_root?.trim() || envRoot?.trim() || DEFAULT_MODEL_ROOT;
-  return `${root.replace(/\/+$/, "")}/${raw}`;
+  const envLlamaRoot = typeof process !== "undefined" ? process.env?.LLAMA_MODEL_ROOT?.trim() : undefined;
+  const envCapsuleRoot =
+    typeof process !== "undefined" ? process.env?.CTX_CAPSULE_MODEL_ROOT?.trim() : undefined;
+  const root = resolved.model_root?.trim() || envLlamaRoot || envCapsuleRoot || DEFAULT_MODEL_ROOT;
+  const normalizedRoot = /^\/+$/.test(root) ? "/" : root.replace(/\/+$/, "") || ".";
+  const normalizedRaw =
+    /(?:^|\/)models$/.test(normalizedRoot) && raw.startsWith("models/")
+      ? raw.slice("models/".length)
+      : raw;
+  return normalizedRoot === "/" ? `/${normalizedRaw}` : `${normalizedRoot}/${normalizedRaw}`;
 }
 
 export function buildLlamaServerCliArgs(
@@ -497,7 +551,16 @@ export function buildLlamaServerCliArgs(
   resolved: Readonly<Record<string, string>>,
 ): readonly string[] {
   const threads = resolved.threads ?? "56";
-  const np = resolved.parallel_slots ?? model.recommendedSettings.parallel_slots ?? "1";
+  const rawNp = resolved.parallel_slots ?? model.recommendedSettings.parallel_slots ?? "1";
+  const parsedNp = Number(rawNp);
+  const fallbackNp = Number(model.recommendedSettings.parallel_slots ?? "1");
+  const npNum =
+    Number.isInteger(parsedNp) && parsedNp >= 1
+      ? parsedNp
+      : Number.isInteger(fallbackNp) && fallbackNp >= 1
+        ? fallbackNp
+        : 1;
+  const np = String(npNum);
   const isDeepSeekV41 =
     model.architecture.includes("deepseek4") || model.id.startsWith("deepseek");
 
@@ -528,7 +591,7 @@ export function buildLlamaServerCliArgs(
     np,
   ];
 
-  if (Number(np) > 1) {
+  if (npNum > 1) {
     args.push("-cb", "-b", "2048", "-ub", "512");
   }
 
@@ -583,7 +646,7 @@ export function buildLlamaServerCliArgs(
   }
 
   const draftModelPath = model.recommendedSettings.draft_model_path;
-  if (draftModelPath && Number(np) <= 2) {
+  if (draftModelPath && npNum <= 2) {
     args.push(
       "-md",
       resolveModelFilePath(draftModelPath, resolved),

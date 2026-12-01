@@ -201,16 +201,42 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
 
     for (let i = 1; i < args.length; i++) {
       const a = args[i];
-      if ((a === "--target" || a === "-C") && args[i + 1]) {
+      if (a === "--target" || a === "-C") {
+        if (i + 1 >= args.length) {
+          out(`ERROR: Missing value for ${a}`);
+          return 1;
+        }
         targetDir = args[++i];
-      } else if (a === "--agents" && args[i + 1]) {
+      } else if (a === "--agents") {
+        if (i + 1 >= args.length) {
+          out("ERROR: Missing value for --agents");
+          return 1;
+        }
         rawAgents = args[++i];
-      } else if ((a === "--preset" || a === "--template") && args[i + 1]) {
+      } else if (a === "--preset" || a === "--template") {
+        if (i + 1 >= args.length) {
+          out(`ERROR: Missing value for ${a}`);
+          return 1;
+        }
         presetId = args[++i];
-      } else if ((a === "--model" || a === "--switch-model") && args[i + 1]) {
+      } else if (a === "--model" || a === "--switch-model") {
+        if (i + 1 >= args.length) {
+          out(`ERROR: Missing value for ${a}`);
+          return 1;
+        }
         modelId = args[++i];
-      } else if (a === "--port" && args[i + 1]) {
-        port = Number(args[++i]);
+      } else if (a === "--port") {
+        if (i + 1 >= args.length) {
+          out("ERROR: Missing value for --port (expected integer 1024..65535)");
+          return 1;
+        }
+        const rawPort = args[++i];
+        const portCheck = Branded.portNumber(Number(rawPort));
+        if (portCheck.isErr()) {
+          out(`ERROR: ${DomainErrors.format(portCheck.error)}`);
+          return 1;
+        }
+        port = portCheck.value;
       }
     }
 
@@ -241,15 +267,23 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
   let cliMaxColdPrefillSeconds: number | undefined;
   let cliBaselineBinaryPath: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--reps" && args[i + 1]) {
+    if (args[i] === "--reps") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --reps (expected positive integer)");
+        return 1;
+      }
       const rawReps = args[++i];
       const parsed = Number(rawReps);
-      if (!Number.isInteger(parsed) || parsed < 1) {
-        out(`ERROR: Invalid --reps value '${rawReps}' (expected positive integer)`);
+      if (!Number.isInteger(parsed) || parsed < 3) {
+        out(`ERROR: Invalid --reps value '${rawReps}' (expected integer >= 3)`);
         return 1;
       }
       cliReps = parsed;
-    } else if (args[i] === "--regime" && args[i + 1]) {
+    } else if (args[i] === "--regime") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --regime (expected 'stochastic_wall_r5' or 'deterministic_pmu_r3')");
+        return 1;
+      }
       const rawRegime = args[++i];
       if (rawRegime !== "stochastic_wall_r5" && rawRegime !== "deterministic_pmu_r3") {
         out(
@@ -272,8 +306,17 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         return 1;
       }
       cliMaxColdPrefillSeconds = parsed;
-    } else if (args[i] === "--baseline-binary" && args[i + 1]) {
-      cliBaselineBinaryPath = args[++i];
+    } else if (args[i] === "--baseline-binary") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --baseline-binary");
+        return 1;
+      }
+      const rawBin = args[++i];
+      if (rawBin.trim().length === 0) {
+        out("ERROR: Invalid empty value for --baseline-binary");
+        return 1;
+      }
+      cliBaselineBinaryPath = rawBin;
     }
   }
 
@@ -316,6 +359,20 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
   let probeTelemetryBeforeRender = false;
   let hadCommandError = false;
 
+  const VALID_PTO_MODES: readonly PtoMode[] = [
+    "irpgo_thinlto_split",
+    "cs_irpgo_2stage",
+    "continuous_live_server",
+    "off",
+  ];
+  const VALID_ENGINE_FLAVORS: readonly LlamaEngineFlavor[] = [
+    "ik_llama_pto_lto",
+    "ik_llama_opt",
+    "ik_llama_rust_ffi",
+    "ik_llama_vanilla",
+    "upstream_llama_cpp",
+  ];
+
   const isErrorBanner = (banner: string): boolean =>
     banner.startsWith("ADAPTER ERROR:") ||
     banner.startsWith("ERROR:") ||
@@ -323,11 +380,21 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
 
   const dispatchCliCommand = async (
     cmd: Parameters<typeof component.dispatchCommandAsync>[0],
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     await component.dispatchCommandAsync(cmd);
-    if (isErrorBanner(component.getState().statusBanner)) {
+    const banner = component.getState().statusBanner;
+    if (isErrorBanner(banner)) {
       hadCommandError = true;
+      if (banner.startsWith("ERROR:") || banner.startsWith("ADAPTER ERROR:")) {
+        out(banner);
+      } else if (banner.startsWith("ERROR ")) {
+        out(`ERROR: ${banner.slice("ERROR ".length)}`);
+      } else {
+        out(`ERROR: ${banner}`);
+      }
+      return false;
     }
+    return true;
   };
 
   const emitNewBenchRecords = (prevReceiptsCount: number): void => {
@@ -394,73 +461,105 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       return 0;
     } else if (arg === "launch") {
       const maybeModel = args[i + 1];
+      let switchOk = true;
       if (maybeModel && !maybeModel.startsWith("-")) {
         i++;
-        await dispatchCliCommand({
+        const modelCheck = Branded.modelId(maybeModel);
+        if (modelCheck.isErr()) {
+          out(`ERROR: ${DomainErrors.format(modelCheck.error)}`);
+          return 1;
+        }
+        switchOk = await dispatchCliCommand({
           _tag: "SwitchActiveModel",
-          modelId: Branded.unsafeModelId(maybeModel),
+          modelId: modelCheck.value,
         });
       }
-      await dispatchCliCommand({ _tag: "LaunchActiveInstance" });
-      probeTelemetryBeforeRender = true;
+      if (switchOk) {
+        await dispatchCliCommand({ _tag: "LaunchActiveInstance" });
+        probeTelemetryBeforeRender = true;
+      }
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "stop") {
       const maybeInst = args[i + 1];
       const st = component.getState();
-      const targetId =
-        maybeInst && !maybeInst.startsWith("-")
-          ? Branded.unsafeInstanceId(args[++i])
-          : st.activeInstanceId;
+      let targetId = st.activeInstanceId;
+      if (maybeInst && !maybeInst.startsWith("-")) {
+        const instCheck = Branded.instanceId(args[++i]);
+        if (instCheck.isErr()) {
+          out(`ERROR: ${DomainErrors.format(instCheck.error)}`);
+          return 1;
+        }
+        targetId = instCheck.value;
+      }
       await dispatchCliCommand({
         _tag: "StopLlamaInstance",
         instanceId: targetId,
       });
       renderOnce = true;
       nonInteractiveActionTaken = true;
-    } else if ((arg === "preset" || arg === "--template" || arg === "--preset") && args[i + 1]) {
-      const presetId = Branded.unsafeTemplateId(args[++i]);
-      await dispatchCliCommand({
+    } else if (arg === "preset" || arg === "--template" || arg === "--preset") {
+      if (i + 1 >= args.length) {
+        out(`ERROR: Missing value for ${arg}`);
+        return 1;
+      }
+      const tmplCheck = Branded.templateId(args[++i]);
+      if (tmplCheck.isErr()) {
+        out(`ERROR: ${DomainErrors.format(tmplCheck.error)}`);
+        return 1;
+      }
+      const applied = await dispatchCliCommand({
         _tag: "ApplyTemplate",
-        templateId: presetId,
+        templateId: tmplCheck.value,
       });
-      if (arg === "preset") {
+      if (arg === "preset" && applied) {
         await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
       }
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "tune") {
+      let tuneOk = true;
       while (i + 1 < args.length && !args[i + 1].startsWith("-")) {
         const kv = args[++i];
         const eqIdx = kv.indexOf("=");
-        if (eqIdx > 0) {
-          const k = kv.slice(0, eqIdx).trim();
-          const v = kv.slice(eqIdx + 1).trim();
-          const schemaIdx = SETTINGS_SCHEMA.findIndex((s) => s.key === k);
-          if (schemaIdx >= 0) {
-            const opt = SETTINGS_SCHEMA[schemaIdx];
-            await dispatchCliCommand({
-              _tag: "SelectCategory",
-              category: opt.category,
-            });
-            const catSettings = SETTINGS_SCHEMA.filter((s) => s.category === opt.category);
-            const rowIdx = catSettings.findIndex((s) => s.key === k);
-            if (rowIdx >= 0) {
-              await dispatchCliCommand({
-                _tag: "SelectRowIndex",
-                rowIndex: rowIdx,
-              });
-              await dispatchCliCommand({
-                _tag: "SetSettingValue",
-                key: k,
-                value: v,
-              });
-            }
+        if (eqIdx <= 0) {
+          out(`ERROR: Invalid tune assignment '${kv}' (expected key=value)`);
+          return 1;
+        }
+        const k = kv.slice(0, eqIdx).trim();
+        const v = kv.slice(eqIdx + 1).trim();
+        const schemaIdx = SETTINGS_SCHEMA.findIndex((s) => s.key === k);
+        if (schemaIdx < 0) {
+          out(`ERROR: Unknown setting key '${k}' in tune`);
+          return 1;
+        }
+        const opt = SETTINGS_SCHEMA[schemaIdx];
+        await dispatchCliCommand({
+          _tag: "SelectCategory",
+          category: opt.category,
+        });
+        const catSettings = SETTINGS_SCHEMA.filter((s) => s.category === opt.category);
+        const rowIdx = catSettings.findIndex((s) => s.key === k);
+        if (rowIdx >= 0) {
+          await dispatchCliCommand({
+            _tag: "SelectRowIndex",
+            rowIndex: rowIdx,
+          });
+          const setOk = await dispatchCliCommand({
+            _tag: "SetSettingValue",
+            key: k,
+            value: v,
+          });
+          if (!setOk) {
+            tuneOk = false;
+            break;
           }
         }
       }
-      await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
-      await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
+      if (tuneOk) {
+        await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
+        await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
+      }
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "pto") {
@@ -468,6 +567,12 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       let ptoMode: PtoMode | undefined;
       if (maybeMode && !maybeMode.startsWith("-")) {
         i++;
+        if (!VALID_PTO_MODES.includes(maybeMode as PtoMode)) {
+          out(
+            `ERROR: Invalid PTO mode '${maybeMode}' (expected one of: ${VALID_PTO_MODES.join(", ")})`,
+          );
+          return 1;
+        }
         ptoMode = maybeMode as PtoMode;
       }
       const prevReceiptsCount = runtime.ptoAdapter.getReceiptsHistory().length;
@@ -487,15 +592,27 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "export-toml" || arg === "export") {
-      await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
-      await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
+      const exported = await dispatchCliCommand({ _tag: "ExportHierarchicalToml" });
+      if (exported) {
+        await dispatchCliCommand({ _tag: "SyncAllAgentSdks" });
+      }
       renderOnce = true;
       nonInteractiveActionTaken = true;
     } else if (arg === "--render-once" || arg === "--print-frame") {
       renderOnce = true;
       nonInteractiveActionTaken = true;
-    } else if (arg === "--tab" && args[i + 1]) {
-      const tabIdx = Math.max(1, Math.min(7, Number(args[++i]))) - 1;
+    } else if (arg === "--tab") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --tab (expected integer 1..7)");
+        return 1;
+      }
+      const rawTab = args[++i];
+      const parsedTab = Number(rawTab);
+      if (!Number.isInteger(parsedTab) || parsedTab < 1 || parsedTab > 7) {
+        out(`ERROR: Invalid --tab value '${rawTab}' (expected integer 1..7)`);
+        return 1;
+      }
+      const tabIdx = parsedTab - 1;
       const categories = [
         "models_templates",
         "llama_fleet",
@@ -509,27 +626,55 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
         _tag: "SelectCategory",
         category: categories[tabIdx],
       });
-    } else if ((arg === "--switch-model" || arg === "--model") && args[i + 1]) {
-      const modelId = Branded.unsafeModelId(args[++i]);
+    } else if (arg === "--switch-model" || arg === "--model") {
+      if (i + 1 >= args.length) {
+        out(`ERROR: Missing value for ${arg}`);
+        return 1;
+      }
+      const modelCheck = Branded.modelId(args[++i]);
+      if (modelCheck.isErr()) {
+        out(`ERROR: ${DomainErrors.format(modelCheck.error)}`);
+        return 1;
+      }
       await dispatchCliCommand({
         _tag: "SwitchActiveModel",
-        modelId,
+        modelId: modelCheck.value,
       });
       nonInteractiveActionTaken = true;
-    } else if (arg === "--port" && args[i + 1]) {
-      const portStr = args[++i];
+    } else if (arg === "--port") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --port (expected integer 1024..65535)");
+        return 1;
+      }
+      const portStr = args[++i].trim();
+      const portCheck = /^\d+$/.test(portStr)
+        ? Branded.portNumber(Number(portStr))
+        : Branded.portNumber(Number.NaN);
+      if (portCheck.isErr()) {
+        out(`ERROR: ${DomainErrors.format(portCheck.error)}`);
+        return 1;
+      }
       await dispatchCliCommand({
         _tag: "SetSettingValue",
         key: "instance_port",
-        value: portStr,
+        value: String(portCheck.value),
       });
       nonInteractiveActionTaken = true;
-    } else if (arg === "--save-template" && args[i + 1]) {
+    } else if (arg === "--save-template") {
+      if (i + 1 >= args.length) {
+        out("ERROR: Missing value for --save-template");
+        return 1;
+      }
       const rawId = args[++i];
+      const tmplCheck = Branded.templateId(rawId);
+      if (tmplCheck.isErr()) {
+        out(`ERROR: ${DomainErrors.format(tmplCheck.error)}`);
+        return 1;
+      }
       await dispatchCliCommand({
         _tag: "SaveCurrentAsTemplate",
-        templateId: Branded.unsafeTemplateId(rawId),
-        displayName: `Custom Template (${rawId})`,
+        templateId: tmplCheck.value,
+        displayName: `Custom Template (${tmplCheck.value})`,
       });
       nonInteractiveActionTaken = true;
     } else if (arg === "--add-instance") {
@@ -538,8 +683,14 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
       nonInteractiveActionTaken = true;
     } else if (arg === "--replace-instance") {
       const maybeFlavor = args[i + 1];
-      if (maybeFlavor && !maybeFlavor.startsWith("--")) {
+      if (maybeFlavor && !maybeFlavor.startsWith("-")) {
         i++;
+        if (!VALID_ENGINE_FLAVORS.includes(maybeFlavor as LlamaEngineFlavor)) {
+          out(
+            `ERROR: Invalid engine flavor '${maybeFlavor}' (expected one of: ${VALID_ENGINE_FLAVORS.join(", ")})`,
+          );
+          return 1;
+        }
         const st = component.getState();
         await dispatchCliCommand({
           _tag: "ReplaceLlamaInstanceInPlace",
@@ -555,8 +706,14 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
     } else if (arg === "--pto-trace" || arg === "--pto-optimize") {
       const maybeMode = args[i + 1];
       let ptoMode: PtoMode | undefined;
-      if (maybeMode && !maybeMode.startsWith("--")) {
+      if (maybeMode && !maybeMode.startsWith("-")) {
         i++;
+        if (!VALID_PTO_MODES.includes(maybeMode as PtoMode)) {
+          out(
+            `ERROR: Invalid PTO mode '${maybeMode}' (expected one of: ${VALID_PTO_MODES.join(", ")})`,
+          );
+          return 1;
+        }
         ptoMode = maybeMode as PtoMode;
       }
       const prevReceiptsCount = runtime.ptoAdapter.getReceiptsHistory().length;

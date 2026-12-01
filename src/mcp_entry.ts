@@ -1,7 +1,6 @@
 import { startStdioMcpServer } from "./mcp/ctx_capsule_mcp_server.ts";
 
-// ctx-capsule standalone MCP entry (synced 2026-10-28 with the pin-harness-bridge
-// copy's entry guard semantics).
+// ctx-capsule standalone MCP entry (entry guard semantics).
 //
 // - CTX_CAPSULE_MCP_LIVE=1 switches the runtime to live adapters (real process
 //   spawn / PTO); the default remains dry_run (planner-only, no side effects).

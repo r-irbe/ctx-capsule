@@ -443,7 +443,7 @@ export const BUILTIN_HARDWARE_PROFILES: readonly HardwareProfileSpec[] = Object.
     displayName: "Dual AMD EPYC 7453 (56C Zen 3 NPS4) + NVIDIA RTX 4090 (24 GiB sm_89)",
     cpuTopology: "2x EPYC 7453 (56C/112T, 8 NUMA nodes NPS4, 16-ch DDR4-3200, 991 GiB RAM)",
     gpuTopology: "1x NVIDIA GeForce RTX 4090 (24 GiB GDDR6X, 72 MiB L2 Cache, sm_89)",
-    storageTopology: "NVMe Gen4 Direct I/O + OpenZFS lavapool + 2 MiB HugeTLB",
+    storageTopology: "NVMe Gen4 Direct I/O + OpenZFS NVMe Pool + 2 MiB HugeTLB",
     defaults: Object.freeze({
       threads: "56",
       numa_strategy: "distribute",
@@ -601,7 +601,7 @@ export const BUILTIN_MODELS: readonly ModelSpec[] = Object.freeze([
       evidence_strategy: "code_pinpoint",
       evidence_chunk_tokens: "140",
     }),
-    notes: "512K context fits in 24 GiB VRAM with --swa-compress, -ictk q8_0, MLA -mla 2, and --defer-ple; live-validated on 2026-10-28 (composite ngram-mod+dspark chain, see ik_llama.cpp scratch/logs/engramq8_spec_session_c.log). Throughput figures are measured per run, not baked here.",
+    notes: "512K context fits in 24 GiB VRAM with --swa-compress, -ictk q8_0, MLA -mla 2, and --defer-ple; live-validated with composite ngram-mod+dspark speculative chain. Throughput figures are measured per run, not baked here.",
   },
   {
     id: Branded.unsafeModelId("deepseek_v41_fastest_np8"),
@@ -2006,9 +2006,9 @@ export const SETTINGS_SCHEMA: readonly SettingOptionSpec[] = Object.freeze([
       high_analytical:
         "16,384-token <think> budget: High analytical depth for multi-file refactors while bounding tail latency.",
       balanced:
-        "8,192-token <think> budget: Balanced reasoning depth and fast tool-call turnaround for iterative coding.",
+        "4,096-token <think> budget: Balanced reasoning depth and fast tool-call turnaround for iterative coding.",
       fast_direct:
-        "2,048-token compact <think> budget: Near-instant tool and diff emission for straightforward edits.",
+        "0-token direct mode (<think> disabled): Near-instant tool and diff emission for straightforward edits.",
     }),
     defaultValue: "max_deep_think",
     cliFlag: "--reasoning-budget",

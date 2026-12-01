@@ -51,6 +51,7 @@ import {
   type CategoryId,
   type DomainCommand,
   type MouseHitRegion,
+  SETTINGS_SCHEMA,
   type SettingOptionSpec,
 } from "../domain/types.ts";
 import type {
@@ -282,7 +283,7 @@ function renderHelpModalFrame(
     `${fgCyan("HELP, ARCHITECTURE & INTERACTIVE CONTROLS GUIDE")}  ${bgActiveTab(closeBtnPlain)}  ${bgButton(visualBtnPlain)}`,
     fgMuted(B_H.repeat(innerWidth)),
     `${fgYellow("1. KEYBOARD NAVIGATION & LIVE ACTIONS (100% Non-Vacuous Hexagonal Dispatch):")}`,
-    `   ${fgWhiteBold("1..7 / Tab")}     Switch across the 7 architectural configuration categories (37 total parameters, ~145 variants)`,
+    `   ${fgWhiteBold("1..7 / Tab")}     Switch across the 7 architectural configuration categories (${SETTINGS_SCHEMA.length} total parameters, ~145 variants)`,
     `   ${fgWhiteBold("Up/Down / j/k")}  Select parameter row in the Left Pane; Inspector immediately updates explanations & diagrams`,
     `   ${fgWhiteBold("Left/Right/Space")} Cycle the selected parameter's variant and view its live ${fgGreen("ACTIVE VARIANT")} explanation`,
     `   ${fgWhiteBold("Enter / g")}      Launch or restart the active ${fgCyan("llama-server")} instance with compiled 5-layer CLI flags`,
@@ -616,12 +617,28 @@ export function renderCapsuleFrameSnapshot(
   }
   const activeFlavorSetting = state.settingsValues.engine_flavor;
   if (activeFlavorSetting) {
-    leftColLines.push(
-      padOrTruncate(
-        fgDim(`   Active Engine Flavor: ${activeFlavorSetting} | Handover: ${state.settingsValues.replace_policy ?? "atomic_port_rebind"}`),
-        leftInner,
-      ),
-    );
+    const handoverMode = state.settingsValues.inplace_handover_mode ?? "atomic_port_rebind";
+    if (leftInner >= 80) {
+      leftColLines.push(
+        padOrTruncate(
+          fgDim(`   Active Engine Flavor: ${activeFlavorSetting} | Handover: ${handoverMode}`),
+          leftInner,
+        ),
+      );
+    } else {
+      leftColLines.push(
+        padOrTruncate(
+          fgDim(`   Flavor: ${activeFlavorSetting}`),
+          leftInner,
+        ),
+      );
+      leftColLines.push(
+        padOrTruncate(
+          fgDim(`   Handover: ${handoverMode}`),
+          leftInner,
+        ),
+      );
+    }
   }
 
   // Right Column: Option Inspector + ACTIVE VARIANT Explanation + Diagram + Pros/Cons + Fit

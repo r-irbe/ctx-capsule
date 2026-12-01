@@ -1282,31 +1282,62 @@ export class BenchLabAdapter implements BenchmarkRunnerPort {
           ),
         );
       }
-      fs.mkdirSync(candidateDir, { recursive: true });
+      const mkdirRes = Result.tryCatch(
+        () => fs.mkdirSync(candidateDir, { recursive: true }),
+        (err) => {
+          const sysErr = err as NodeJS.ErrnoException;
+          return DomainErrors.fileIo(
+            "mkdir",
+            candidateDir,
+            sysErr?.code ?? "EIO",
+            err instanceof Error ? err.message : String(err),
+          );
+        },
+      );
+      if (mkdirRes.isErr()) {
+        return Result.err(mkdirRes.error);
+      }
       writtenRunDir = candidateDir;
 
       const writeArtifact = (
         fileName: string,
         content: string,
         role: EvalReceiptArtifactRole,
-      ): EvalReceiptArtifact => {
+      ): Result<EvalReceiptArtifact, DomainError> => {
         const fullPath = path.join(candidateDir, fileName);
-        fs.writeFileSync(fullPath, content, "utf8");
-        const buf = Buffer.from(content, "utf8");
-        return Object.freeze({
-          path: fullPath,
-          sha256: crypto.createHash("sha256").update(buf).digest("hex"),
-          role,
-          bytes: buf.byteLength,
-        });
+        return Result.tryCatch(
+          () => {
+            fs.writeFileSync(fullPath, content, "utf8");
+            const buf = Buffer.from(content, "utf8");
+            return Object.freeze({
+              path: fullPath,
+              sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+              role,
+              bytes: buf.byteLength,
+            });
+          },
+          (err) => {
+            const sysErr = err as NodeJS.ErrnoException;
+            return DomainErrors.fileIo(
+              "write",
+              fullPath,
+              sysErr?.code ?? "EIO",
+              err instanceof Error ? err.message : String(err),
+            );
+          },
+        );
       };
 
-      artifacts.push(
+      const artifactResults = Result.all([
         writeArtifact("bench-report.json", reportJsonStr, "bundle"),
         writeArtifact("raw-samples.tsv", tsvStr, "export"),
         writeArtifact("report.md", mdStr, "export"),
         writeArtifact("bench-records.jsonl", jsonlStr, "ledger"),
-      );
+      ]);
+      if (artifactResults.isErr()) {
+        return Result.err(artifactResults.error);
+      }
+      artifacts.push(...artifactResults.value);
       if (baselineSha) {
         artifacts.push(
           Object.freeze({
@@ -1337,11 +1368,27 @@ export class BenchLabAdapter implements BenchmarkRunnerPort {
     });
 
     if (writtenRunDir) {
-      fs.writeFileSync(
-        path.join(writtenRunDir, "eval-receipt.json"),
-        `${JSON.stringify(evalReceipt, null, 2)}\n`,
-        "utf8",
+      const receiptPath = path.join(writtenRunDir, "eval-receipt.json");
+      const receiptWriteRes = Result.tryCatch(
+        () =>
+          fs.writeFileSync(
+            receiptPath,
+            `${JSON.stringify(evalReceipt, null, 2)}\n`,
+            "utf8",
+          ),
+        (err) => {
+          const sysErr = err as NodeJS.ErrnoException;
+          return DomainErrors.fileIo(
+            "write",
+            receiptPath,
+            sysErr?.code ?? "EIO",
+            err instanceof Error ? err.message : String(err),
+          );
+        },
       );
+      if (receiptWriteRes.isErr()) {
+        return Result.err(receiptWriteRes.error);
+      }
     }
 
     return Result.ok(

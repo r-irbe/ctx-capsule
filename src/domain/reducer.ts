@@ -239,7 +239,7 @@ export function transition(
         return Result.ok({ state, effects: [] });
       }
 
-      // Dynamic choices for active_model, active_template, hardware_profile, active_instance
+      // Dynamic choices for active_model, active_template, hardware_profile, active_instance, instance_port
       let choices: readonly string[] = option.choices;
       if (option.key === "active_model") {
         choices = state.models.map((m) => m.id);
@@ -249,6 +249,16 @@ export function transition(
         choices = state.hardwareProfiles.map((h) => h.id);
       } else if (option.key === "active_instance") {
         choices = state.instances.map((i) => i.id);
+      } else if (option.key === "instance_port") {
+        const nonConflicting = option.choices.filter(
+          (c) =>
+            !state.instances.some(
+              (i) => i.id !== state.activeInstanceId && String(i.port) === c,
+            ),
+        );
+        if (nonConflicting.length > 0) {
+          choices = nonConflicting;
+        }
       }
 
       const currentVal = state.settingsValues[option.key] ?? option.defaultValue;
@@ -292,24 +302,105 @@ export function transition(
       if (!option) {
         return Result.err(DomainErrors.validation("key", "Unknown setting key", command.key));
       }
+
+      let normalizedValue = command.value;
+      let nextInstances = state.instances;
+
+      if (command.key === "instance_port") {
+        const trimmedPort = command.value.trim();
+        if (!/^\d+$/.test(trimmedPort)) {
+          return Result.err(
+            DomainErrors.validation(
+              "instance_port",
+              "Port must be an integer in 1024..65535",
+              command.value,
+            ),
+          );
+        }
+        const portRes = Branded.portNumber(Number(trimmedPort));
+        if (portRes.isErr()) {
+          return Result.err(portRes.error);
+        }
+        const conflict = state.instances.find(
+          (i) => i.id !== state.activeInstanceId && Number(i.port) === portRes.value,
+        );
+        if (conflict) {
+          return Result.err(DomainErrors.portConflict(portRes.value, conflict.id));
+        }
+        normalizedValue = String(portRes.value);
+        nextInstances = Object.freeze(
+          state.instances.map((inst) =>
+            inst.id === state.activeInstanceId
+              ? Object.freeze({ ...inst, port: portRes.value })
+              : inst,
+          ),
+        );
+      } else if (command.key === "active_model") {
+        if (!state.models.some((m) => m.id === command.value)) {
+          return Result.err(
+            DomainErrors.modelNotFound(
+              command.value,
+              state.models.map((m) => m.id),
+            ),
+          );
+        }
+      } else if (command.key === "active_template") {
+        if (!state.templates.some((t) => t.id === command.value)) {
+          return Result.err(
+            DomainErrors.templateNotFound(
+              command.value,
+              state.templates.map((t) => t.id),
+            ),
+          );
+        }
+      } else if (command.key === "hardware_profile") {
+        if (!state.hardwareProfiles.some((h) => h.id === command.value)) {
+          return Result.err(
+            DomainErrors.validation(
+              command.key,
+              `Unknown hardware profile '${command.value}'. Available: ${state.hardwareProfiles.map((h) => h.id).join(", ")}`,
+              command.value,
+            ),
+          );
+        }
+      } else if (command.key === "active_instance") {
+        if (!state.instances.some((i) => i.id === command.value)) {
+          return Result.err(
+            DomainErrors.instanceNotFound(
+              command.value,
+              state.instances.map((i) => i.id),
+            ),
+          );
+        }
+      } else if (!option.choices.includes(command.value)) {
+        return Result.err(
+          DomainErrors.validation(
+            command.key,
+            `Invalid value for ${command.key}; expected one of: ${option.choices.join(", ")}`,
+            command.value,
+          ),
+        );
+      }
+
       const nextValues = Object.freeze({
         ...state.settingsValues,
-        [command.key]: command.value,
+        [command.key]: normalizedValue,
       });
       const nextState: CapsuleControlState = Object.freeze({
         ...state,
+        instances: nextInstances,
         settingsValues: nextValues,
-        statusBanner: `Updated ${option.key} = ${command.value} (${option.cliFlag})`,
+        statusBanner: `Updated ${option.key} = ${normalizedValue} (${option.cliFlag})`,
       });
       const spanEffect: DomainEffect = Object.freeze({
         _tag: "RecordTelemetrySpanEffect",
         spanName: "capsule.config.update_setting",
         attributes: Object.freeze({
           key: command.key,
-          value: command.value,
+          value: normalizedValue,
           category: option.category,
         }),
-        message: `Updated ${command.key} -> ${command.value}`,
+        message: `Updated ${command.key} -> ${normalizedValue}`,
       });
       return Result.ok({ state: nextState, effects: [spanEffect] });
     }
@@ -329,14 +420,28 @@ export function transition(
           ? Object.freeze({ ...inst, modelId: model.id, templateId: model.defaultTemplateId })
           : inst,
       );
+      const preservedFleetSettings: Record<string, string> = {};
+      for (const key of [
+        "engine_flavor",
+        "inplace_handover_mode",
+        "slab_arbitration_policy",
+        "instance_port",
+        "toml_hierarchy_mode",
+        "telemetry_mode",
+        "sdk_sync_targets",
+      ]) {
+        const val = state.settingsValues[key];
+        if (val !== undefined) {
+          preservedFleetSettings[key] = val;
+        }
+      }
       const intermediate: CapsuleControlState = Object.freeze({
         ...state,
         activeModelId: model.id,
         activeTemplateId: model.defaultTemplateId,
         instances: Object.freeze(updatedInstances),
         settingsValues: Object.freeze({
-          ...state.settingsValues,
-          ...model.recommendedSettings,
+          ...preservedFleetSettings,
           active_model: model.id,
           active_template: model.defaultTemplateId,
         }),
@@ -1226,11 +1331,36 @@ export function transition(
     case "ResetCurrentCategoryDefaults": {
       const catSettings = getSettingsForCategory(state.activeCategory);
       const nextValues: Record<string, string> = { ...state.settingsValues };
+      let nextInstances = state.instances;
+      const activeInst = state.instances.find((i) => i.id === state.activeInstanceId);
+
       for (const s of catSettings) {
+        if (s.key === "instance_port" && activeInst) {
+          const defaultPortRes = Branded.portNumber(Number(s.defaultValue));
+          const hasConflict =
+            defaultPortRes.isErr() ||
+            state.instances.some(
+              (i) => i.id !== state.activeInstanceId && Number(i.port) === defaultPortRes.value,
+            );
+          if (!hasConflict && defaultPortRes.isOk()) {
+            nextValues[s.key] = String(defaultPortRes.value);
+            nextInstances = Object.freeze(
+              state.instances.map((inst) =>
+                inst.id === state.activeInstanceId
+                  ? Object.freeze({ ...inst, port: defaultPortRes.value })
+                  : inst,
+              ),
+            );
+          } else {
+            nextValues[s.key] = String(activeInst.port);
+          }
+          continue;
+        }
         nextValues[s.key] = s.defaultValue;
       }
       const nextState: CapsuleControlState = Object.freeze({
         ...state,
+        instances: nextInstances,
         settingsValues: Object.freeze(nextValues),
         statusBanner: `Reset category '${state.activeCategory}' to defaults`,
       });

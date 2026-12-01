@@ -298,45 +298,42 @@ export const Result = {
   },
 } as const;
 
+function validateBrandedId<T extends string>(field: string, raw: string): Result<T, DomainError> {
+  const trimmed = raw.trim();
+  if (
+    !/^[a-zA-Z0-9_.-]{2,64}$/.test(trimmed) ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("..") ||
+    trimmed.startsWith(".") ||
+    trimmed.endsWith(".")
+  ) {
+    return Result.err(
+      DomainErrors.validation(
+        field,
+        "Must be 2..64 alphanumeric/underscore/dash/single-dot characters without leading/trailing dots or '..'",
+        raw,
+      ),
+    );
+  }
+  return Result.ok(trimmed as T);
+}
+
 /**
  * Validated constructors for nominal Branded types.
  */
 export const Branded = {
   modelId(raw: string): Result<ModelId, DomainError> {
-    const trimmed = raw.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(trimmed)) {
-      return Result.err(
-        DomainErrors.validation("ModelId", "Must be 2..64 alphanumeric/underscore/dash characters", raw),
-      );
-    }
-    return Result.ok(trimmed as ModelId);
+    return validateBrandedId<ModelId>("ModelId", raw);
   },
   profileId(raw: string): Result<ProfileId, DomainError> {
-    const trimmed = raw.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(trimmed)) {
-      return Result.err(
-        DomainErrors.validation("ProfileId", "Must be 2..64 alphanumeric/underscore/dash characters", raw),
-      );
-    }
-    return Result.ok(trimmed as ProfileId);
+    return validateBrandedId<ProfileId>("ProfileId", raw);
   },
   templateId(raw: string): Result<TemplateId, DomainError> {
-    const trimmed = raw.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(trimmed)) {
-      return Result.err(
-        DomainErrors.validation("TemplateId", "Must be 2..64 alphanumeric/underscore/dash characters", raw),
-      );
-    }
-    return Result.ok(trimmed as TemplateId);
+    return validateBrandedId<TemplateId>("TemplateId", raw);
   },
   instanceId(raw: string): Result<InstanceId, DomainError> {
-    const trimmed = raw.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(trimmed)) {
-      return Result.err(
-        DomainErrors.validation("InstanceId", "Must be 2..64 alphanumeric/underscore/dash characters", raw),
-      );
-    }
-    return Result.ok(trimmed as InstanceId);
+    return validateBrandedId<InstanceId>("InstanceId", raw);
   },
   portNumber(port: number): Result<PortNumber, DomainError> {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {

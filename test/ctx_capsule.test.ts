@@ -24,6 +24,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   ALL_BOOTSTRAP_AGENTS,
   auditPiTuiInlineGraphics,
+  BenchLabAdapter,
   Branded,
   BUILTIN_MODELS,
   BUILTIN_TEMPLATES,
@@ -40,6 +41,7 @@ import {
   createCapsuleHexagonalRuntime,
   createCapsulePiExtension,
   createInitialControlState,
+  DEFAULT_MODEL_ROOT,
   DomainErrors,
   FileSystemTomlConfigAdapter,
   formatStatusBarLine,
@@ -50,7 +52,9 @@ import {
   packContextCapsules,
   parseLayeredTomlDocument,
   PiCapsuleTelemetryAdapter,
+  renderCapsuleFrameSnapshot,
   renderTemplateToml,
+  resolveModelFilePath,
   Result,
   registerCapsulePiExtension,
   runAgentBootstrapInit,
@@ -717,6 +721,471 @@ describe("Interactive Pi-TUI Component Rendering & Mouse/Keyboard Hit Testing", 
       }
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("M5.1 Privacy Defaults, TOML Edge Cases & P1 Hardening Regressions", () => {
+  it("resolves portable DEFAULT_MODEL_ROOT with LLAMA_MODEL_ROOT, CTX_CAPSULE_MODEL_ROOT, and resolved.model_root precedence", () => {
+    assert.equal(DEFAULT_MODEL_ROOT, "./models");
+    assert.equal(DEFAULT_MODEL_ROOT.includes(["/", "ho", "me", "/"].join("")), false);
+
+    const prevLlama = process.env.LLAMA_MODEL_ROOT;
+    const prevCapsule = process.env.CTX_CAPSULE_MODEL_ROOT;
+    try {
+      delete process.env.LLAMA_MODEL_ROOT;
+      delete process.env.CTX_CAPSULE_MODEL_ROOT;
+
+      const state = createInitialControlState();
+      const qwen = state.models.find((m) => m.id === "qwen38_27b")!;
+      const ds = state.models.find((m) => m.id === "deepseek-v4.1-1017-ud-q4kxl")!;
+
+      // Default portable root avoids models/models/ duplication
+      assert.equal(
+        resolveModelFilePath(qwen.primaryPath, {}),
+        "./models/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      );
+      assert.equal(
+        resolveModelFilePath(ds.primaryPath, {}),
+        "./models/DeepSeek-V4.1-Flash-1017/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
+      );
+      // Absolute primaryPath passes through verbatim
+      assert.equal(resolveModelFilePath("/opt/models/custom.gguf", {}), "/opt/models/custom.gguf");
+
+      // CTX_CAPSULE_MODEL_ROOT fallback
+      process.env.CTX_CAPSULE_MODEL_ROOT = "/srv/capsule-models";
+      assert.equal(
+        resolveModelFilePath(ds.primaryPath, {}),
+        "/srv/capsule-models/DeepSeek-V4.1-Flash-1017/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
+      );
+
+      // LLAMA_MODEL_ROOT overrides CTX_CAPSULE_MODEL_ROOT
+      process.env.LLAMA_MODEL_ROOT = "/srv/llama-models";
+      const argsFromEnv = buildLlamaServerCliArgs(ds, state.instances[0], state.settingsValues);
+      const mIdx = argsFromEnv.indexOf("-m");
+      assert.equal(
+        argsFromEnv[mIdx + 1],
+        "/srv/llama-models/DeepSeek-V4.1-Flash-1017/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
+      );
+
+      // resolved.model_root has highest precedence over env vars
+      const argsFromResolved = buildLlamaServerCliArgs(ds, state.instances[0], {
+        ...state.settingsValues,
+        model_root: "/mnt/fast-nvme",
+      });
+      assert.equal(
+        argsFromResolved[argsFromResolved.indexOf("-m") + 1],
+        "/mnt/fast-nvme/DeepSeek-V4.1-Flash-1017/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
+      );
+
+      // Filesystem root "/" and "///" must not collapse to "."
+      assert.equal(resolveModelFilePath("foo.gguf", { model_root: "/" }), "/foo.gguf");
+      assert.equal(
+        resolveModelFilePath(qwen.primaryPath, { model_root: "/" }),
+        "/models/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+      );
+      assert.equal(resolveModelFilePath("foo.gguf", { model_root: "///" }), "/foo.gguf");
+    } finally {
+      if (prevLlama === undefined) {
+        delete process.env.LLAMA_MODEL_ROOT;
+      } else {
+        process.env.LLAMA_MODEL_ROOT = prevLlama;
+      }
+      if (prevCapsule === undefined) {
+        delete process.env.CTX_CAPSULE_MODEL_ROOT;
+      } else {
+        process.env.CTX_CAPSULE_MODEL_ROOT = prevCapsule;
+      }
+    }
+  });
+
+  it("emits clean hardwareByProfile storage_topology TOML and round-trips through parseLayeredTomlDocument", () => {
+    const state = createInitialControlState();
+    const bundleRes = compileHierarchicalTomlBundle(state);
+    assert.equal(bundleRes.isOk(), true);
+    if (!bundleRes.isOk()) return;
+
+    const epycToml = bundleRes.value.hardwareByProfile.epyc_milan_rtx4090;
+    assert.equal(typeof epycToml, "string");
+    assert.equal(epycToml.includes(["lava", "pool"].join("")), false);
+
+    const parsed = parseLayeredTomlDocument("hardware/epyc_milan_rtx4090.toml", epycToml);
+    assert.equal(parsed.isOk(), true);
+    if (parsed.isOk()) {
+      assert.equal(
+        parsed.value.hardware.storage_topology,
+        "NVMe Gen4 Direct I/O + OpenZFS NVMe Pool + 2 MiB HugeTLB",
+      );
+    }
+  });
+
+  it("preserves # inside double-quoted TOML values and unescapes backslash/quote sequences in single pass", () => {
+    const sample = [
+      "[test]",
+      'note = "fix #42 with \\"quoted\\" #tag" # trailing comment',
+      'regex = "^blk\\\\..*\\\\.ffn_.*_exps.*=CPU"',
+      'escaped_end = "path\\\\"',
+      'multiline = "line1\\nline2\\tindented"',
+    ].join("\n");
+
+    const parsed = parseLayeredTomlDocument("quote-test.toml", sample);
+    assert.equal(parsed.isOk(), true);
+    if (parsed.isOk()) {
+      assert.equal(parsed.value.test.note, 'fix #42 with "quoted" #tag');
+      assert.equal(parsed.value.test.regex, "^blk\\..*\\.ffn_.*_exps.*=CPU");
+      assert.equal(parsed.value.test.escaped_end, "path\\");
+      assert.equal(parsed.value.test.multiline, "line1\nline2\tindented");
+    }
+  });
+
+  it("prevents SwitchActiveModel Layer-4 clobbering of model-specific keys and default template overrides", () => {
+    const initial = createInitialControlState();
+    assert.equal(initial.activeModelId, "deepseek_v41_flash");
+    assert.equal(initial.settingsValues.mla_mode, "2");
+    assert.equal(initial.settingsValues.capsule_filter, "fuse8_simhash64");
+
+    const switched = transition(initial, {
+      _tag: "SwitchActiveModel",
+      modelId: Branded.unsafeModelId("leanstral_119b"),
+    });
+    assert.equal(switched.isOk(), true);
+    if (!switched.isOk()) return;
+
+    const next = switched.value.state;
+    assert.equal(next.activeModelId, "leanstral_119b");
+    assert.equal(next.activeTemplateId, "deep_formal_audit");
+    // Stale DeepSeek-only keys must not persist
+    assert.equal(Object.hasOwn(next.settingsValues, "mla_mode"), false);
+    assert.equal(Object.hasOwn(next.settingsValues, "draft_model_path"), false);
+    // New model + default template overrides must apply cleanly
+    assert.equal(next.settingsValues.override_tensor, "exps=CPU");
+    assert.equal(next.settingsValues.temp, "0.0");
+    assert.equal(next.settingsValues.evidence_keep_ratio, "35%");
+    assert.equal(next.settingsValues.capsule_filter, "fuse16_simhash64");
+    assert.equal(next.settingsValues.evidence_strategy, "maxsim_exact_cover");
+  });
+
+  it("displays updated inplace_handover_mode in TUI fleet footer", () => {
+    const initial = createInitialControlState();
+    const updated = transition(initial, {
+      _tag: "SetSettingValue",
+      key: "inplace_handover_mode",
+      value: "zero_downtime_shadow",
+    });
+    assert.equal(updated.isOk(), true);
+    if (!updated.isOk()) return;
+
+    const snap = renderCapsuleFrameSnapshot(updated.value.state, 136);
+    const joined = snap.lines.join("\n");
+    assert.equal(joined.includes("Handover: zero_downtime_shadow"), true);
+  });
+
+  it("aligns MultiAgentSdkBridgeAdapter headers, evidence params, and thinking_effort budgets with schema", async () => {
+    const adapter = new MultiAgentSdkBridgeAdapter({ outputDir: null });
+    const state = createInitialControlState();
+    const inst = state.instances[0];
+
+    const resBalanced = await adapter.syncHarnesses(["pi"], inst, {
+      ...state.settingsValues,
+      capsule_filter: "fuse16_simhash64",
+      evidence_strategy: "code_pinpoint",
+      evidence_chunk_tokens: "140",
+      evidence_top_k: "16",
+      evidence_symbol_boost: "3.5",
+      evidence_chunk_expansion: "1",
+      thinking_effort: "balanced",
+    });
+    assert.equal(resBalanced.isOk(), true);
+    if (resBalanced.isOk()) {
+      const art = resBalanced.value.artifacts[0];
+      assert.equal(art.headers["X-Evidence-Filter"], "true");
+      assert.equal(art.headers["X-Evidence-Chunk-Tokens"], "140");
+      assert.equal(art.headers["X-Evidence-Top-K"], "16");
+      assert.equal(art.headers["X-Evidence-Symbol-Boost"], "3.5");
+      assert.equal(art.headers["X-Evidence-Chunk-Expansion"], "1");
+      const parsed = JSON.parse(art.payloadPreview) as { reasoning_budget: number };
+      assert.equal(parsed.reasoning_budget, 4096);
+    }
+
+    const resDisabledByStrategy = await adapter.syncHarnesses(["pi"], inst, {
+      ...state.settingsValues,
+      capsule_filter: "fuse8_simhash64",
+      evidence_strategy: "off",
+      thinking_effort: "fast_direct",
+    });
+    assert.equal(resDisabledByStrategy.isOk(), true);
+    if (resDisabledByStrategy.isOk()) {
+      const art = resDisabledByStrategy.value.artifacts[0];
+      assert.equal(art.headers["X-Evidence-Filter"], "false");
+      const parsed = JSON.parse(art.payloadPreview) as { reasoning_budget: number };
+      assert.equal(parsed.reasoning_budget, 0);
+    }
+
+    const resDisabledByFilter = await adapter.syncHarnesses(["pi"], inst, {
+      ...state.settingsValues,
+      capsule_filter: "none",
+      evidence_strategy: "maxsim_exact_cover",
+    });
+    assert.equal(resDisabledByFilter.isOk(), true);
+    if (resDisabledByFilter.isOk()) {
+      assert.equal(resDisabledByFilter.value.artifacts[0].headers["X-Evidence-Filter"], "false");
+    }
+  });
+
+  it("propagates interpretEffects errors from MCP capsule_switch_preset", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ctx-capsule-mcp-err-"));
+    try {
+      const blockingFile = path.join(tmpRoot, "not-a-directory");
+      await fs.writeFile(blockingFile, "blocker", "utf8");
+      const server = new CtxCapsuleMcpServer({
+        workspaceRoot: blockingFile,
+        processMode: "dry_run",
+      });
+      const res = await server.callTool("capsule_switch_preset", {
+        modelId: "qwen38_27b",
+      });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /FileIoError/);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("returns FileIoError Result instead of throwing when BenchLabAdapter artifact write fails", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ctx-capsule-bench-err-"));
+    try {
+      const blockingFile = path.join(tmpRoot, "file-as-dir");
+      await fs.writeFile(blockingFile, "not a dir", "utf8");
+      const baseBin = path.join(tmpRoot, "base");
+      const varBin = path.join(tmpRoot, "var");
+      await fs.writeFile(baseBin, "base", "utf8");
+      await fs.writeFile(varBin, "var", "utf8");
+
+      const adapter = new BenchLabAdapter({
+        workspaceRoot: tmpRoot,
+        artifactOutputDir: blockingFile,
+        probeSlotFn: async ({ arm }) => ({
+          raw_value: arm === "variant_1" ? 120 : 100,
+          parity_passed: true,
+        }),
+      });
+      const res = await adapter.runInterleavedAaBenchmark({
+        executionMode: "live",
+        toolchain: "clang21_lld_znver3",
+        cflagsProfile: "-O3",
+        baselineBinaryPath: baseBin,
+        variantBinaryPath: varBin,
+        reps: 5,
+        regime: "stochastic_wall_r5",
+      });
+      assert.equal(res.isErr(), true);
+      if (res.isErr()) {
+        assert.equal(res.error._tag, "FileIoError");
+      }
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("validates --port, --save-template, --tab, tune, and missing CLI argument values", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ctx-capsule-cli-val-"));
+    try {
+      const badInitPort = await runAgentBootstrapInit({
+        targetDir: tmpRoot,
+        port: Number.NaN,
+      });
+      assert.equal(badInitPort.isErr(), true);
+
+      const cases: string[][] = [
+        ["init", "--port", "abc"],
+        ["init", "--port"],
+        ["--port", "80"],
+        ["--port", "8081", "--render-once"],
+        ["--port"],
+        ["--save-template", "../../escape"],
+        ["--save-template", "..", "--render-once"],
+        ["--save-template"],
+        ["--reps"],
+        ["--reps", "2", "pto"],
+        ["--regime"],
+        ["--baseline-binary"],
+        ["--tab", "abc"],
+        ["tune", "nonexistent_key=1"],
+        ["tune", "thinking_effort=bogus_choice"],
+        ["preset", "no_such_preset"],
+        ["pto", "bogus_pto_mode"],
+        ["--pto-optimize", "bogus_pto_mode"],
+        ["--replace-instance", "bogus_flavor"],
+        ["launch", "no_such_model"],
+      ];
+      for (const argv of cases) {
+        const out: string[] = [];
+        const code = await runCapsuleCli({
+          argv,
+          workspaceRoot: tmpRoot,
+          processMode: "dry_run",
+          stdout: (l) => out.push(l),
+        });
+        assert.equal(code, 1, `Expected exit 1 for argv=${JSON.stringify(argv)}`);
+        assert.equal(
+          out.some((l) => l.includes("ERROR:")),
+          true,
+          `Expected ERROR output for argv=${JSON.stringify(argv)}`,
+        );
+      }
+
+      // Failed preset/tune must not write stale exported TOML or SDK files
+      await assert.rejects(() => fs.stat(path.join(tmpRoot, "scripts/configs/models.toml")));
+      await assert.rejects(() => fs.stat(path.join(tmpRoot, "tools/ctx-capsule/exports/sdks")));
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects dot/dotdot path-traversal IDs while preserving single-dot model IDs", () => {
+    for (const bad of [".", "..", "...", "..foo", "foo..bar", ".hidden", "foo.", "a"]) {
+      assert.equal(Branded.templateId(bad).isErr(), true, `templateId(${bad}) should fail`);
+      assert.equal(Branded.modelId(bad).isErr(), true, `modelId(${bad}) should fail`);
+      assert.equal(Branded.profileId(bad).isErr(), true, `profileId(${bad}) should fail`);
+      assert.equal(Branded.instanceId(bad).isErr(), true, `instanceId(${bad}) should fail`);
+    }
+    assert.equal(Branded.modelId("deepseek-v4.1-1017-ud-q4kxl").isOk(), true);
+  });
+
+  it("validates SetSettingValue choices and keeps instance_port synced with activeInstance.port", () => {
+    const initial = createInitialControlState();
+
+    // Invalid choice on discrete schema key is rejected
+    const badChoice = transition(initial, {
+      _tag: "SetSettingValue",
+      key: "thinking_effort",
+      value: "bogus_choice",
+    });
+    assert.equal(badChoice.isErr(), true);
+    if (badChoice.isErr()) {
+      assert.equal(badChoice.error._tag, "ValidationError");
+    }
+
+    // Port conflict against another instance is rejected
+    const conflictPort = transition(initial, {
+      _tag: "SetSettingValue",
+      key: "instance_port",
+      value: "8081",
+    });
+    assert.equal(conflictPort.isErr(), true);
+    if (conflictPort.isErr()) {
+      assert.equal(conflictPort.error._tag, "PortConflictError");
+    }
+
+    // Invalid port strings are rejected
+    for (const badPort of ["abc", "80", "8080.5"]) {
+      const badPortRes = transition(initial, {
+        _tag: "SetSettingValue",
+        key: "instance_port",
+        value: badPort,
+      });
+      assert.equal(badPortRes.isErr(), true, `Expected error for port '${badPort}'`);
+    }
+
+    // Valid non-conflicting port updates both settingsValues.instance_port and activeInstance.port
+    const updatedRes = transition(initial, {
+      _tag: "SetSettingValue",
+      key: "instance_port",
+      value: "8099",
+    });
+    assert.equal(updatedRes.isOk(), true);
+    if (!updatedRes.isOk()) return;
+
+    const updated = updatedRes.value.state;
+    const activeInst = updated.instances.find((i) => i.id === updated.activeInstanceId)!;
+    assert.equal(updated.settingsValues.instance_port, "8099");
+    assert.equal(activeInst.port, 8099);
+
+    const activeModel = updated.models.find((m) => m.id === updated.activeModelId)!;
+    const cliArgs = buildLlamaServerCliArgs(activeModel, activeInst, updated.settingsValues);
+    const portIdx = cliArgs.indexOf("--port");
+    assert.equal(cliArgs[portIdx + 1], "8099");
+
+    // Preserved across SwitchActiveModel
+    const switchedRes = transition(updated, {
+      _tag: "SwitchActiveModel",
+      modelId: Branded.unsafeModelId("leanstral_119b"),
+    });
+    assert.equal(switchedRes.isOk(), true);
+    if (!switchedRes.isOk()) return;
+    const switched = switchedRes.value.state;
+    const switchedInst = switched.instances.find((i) => i.id === switched.activeInstanceId)!;
+    assert.equal(switched.settingsValues.instance_port, "8099");
+    assert.equal(switchedInst.port, 8099);
+
+    // CycleCurrentSetting on instance_port skips conflicting 8081/8082
+    const fleetCatRes = transition(initial, {
+      _tag: "SelectCategory",
+      category: "llama_fleet",
+    });
+    assert.equal(fleetCatRes.isOk(), true);
+    if (!fleetCatRes.isOk()) return;
+    const fleetCatState = fleetCatRes.value.state;
+    const portRowIdx = SETTINGS_SCHEMA.filter((s) => s.category === "llama_fleet").findIndex(
+      (s) => s.key === "instance_port",
+    );
+    const portRowRes = transition(fleetCatState, {
+      _tag: "SelectRowIndex",
+      rowIndex: portRowIdx,
+    });
+    assert.equal(portRowRes.isOk(), true);
+    if (!portRowRes.isOk()) return;
+    const cycled1 = transition(portRowRes.value.state, { _tag: "CycleCurrentSetting", delta: 1 });
+    assert.equal(cycled1.isOk(), true);
+    if (cycled1.isOk()) {
+      assert.equal(cycled1.value.state.settingsValues.instance_port, "8083");
+      const instAfterCycle = cycled1.value.state.instances.find(
+        (i) => i.id === cycled1.value.state.activeInstanceId,
+      )!;
+      assert.equal(instAfterCycle.port, 8083);
+    }
+
+    // ResetCurrentCategoryDefaults keeps activeInstance.port and settingsValues.instance_port synced
+    const updatedFleetRes = transition(updated, {
+      _tag: "SelectCategory",
+      category: "llama_fleet",
+    });
+    assert.equal(updatedFleetRes.isOk(), true);
+    if (!updatedFleetRes.isOk()) return;
+    const resetPrimary = transition(updatedFleetRes.value.state, {
+      _tag: "ResetCurrentCategoryDefaults",
+    });
+    assert.equal(resetPrimary.isOk(), true);
+    if (resetPrimary.isOk()) {
+      assert.equal(resetPrimary.value.state.settingsValues.instance_port, "8080");
+      const instReset = resetPrimary.value.state.instances.find(
+        (i) => i.id === resetPrimary.value.state.activeInstanceId,
+      )!;
+      assert.equal(instReset.port, 8080);
+    }
+
+    const fastSelectedRes = transition(initial, {
+      _tag: "SelectActiveInstance",
+      instanceId: Branded.unsafeInstanceId("llama-fast-8081"),
+    });
+    assert.equal(fastSelectedRes.isOk(), true);
+    if (!fastSelectedRes.isOk()) return;
+    const fastFleetRes = transition(fastSelectedRes.value.state, {
+      _tag: "SelectCategory",
+      category: "llama_fleet",
+    });
+    assert.equal(fastFleetRes.isOk(), true);
+    if (!fastFleetRes.isOk()) return;
+    const resetFast = transition(fastFleetRes.value.state, {
+      _tag: "ResetCurrentCategoryDefaults",
+    });
+    assert.equal(resetFast.isOk(), true);
+    if (resetFast.isOk()) {
+      assert.equal(resetFast.value.state.settingsValues.instance_port, "8081");
+      const instFast = resetFast.value.state.instances.find(
+        (i) => i.id === resetFast.value.state.activeInstanceId,
+      )!;
+      assert.equal(instFast.port, 8081);
     }
   });
 });

@@ -194,7 +194,7 @@ export class PiCapsuleTelemetryAdapter implements CapsuleTelemetryPort {
     const genesisTs = "2026-10-27T05:00:00.000Z";
     const genesisPrev = "0000000000000000";
     const genesisMsg =
-      "Initialized FOOP Hexagonal Control State (9 models, 4 templates, 3 fleet instances)";
+      "Initialized FOOP Hexagonal Control State (9 models, 8 templates, 3 fleet instances)";
     this.entries.push(
       Object.freeze({
         seq: 1,

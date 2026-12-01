@@ -139,20 +139,31 @@ export async function runAgentBootstrapInit(
   }
 
   if (options.port !== undefined) {
+    const portCheck = Branded.portNumber(options.port);
+    if (portCheck.isErr()) {
+      return Result.err(portCheck.error);
+    }
     const pRes = transition(state, {
       _tag: "SetSettingValue",
       key: "instance_port",
-      value: String(options.port),
+      value: String(portCheck.value),
     });
-    if (pRes.isOk()) {
-      state = pRes.value.state;
+    if (pRes.isErr()) {
+      return Result.err(pRes.error);
     }
+    state = pRes.value.state;
   }
 
   const resolved = resolveHierarchicalSettings(state);
   const activeInst =
     state.instances.find((i) => i.id === state.activeInstanceId) ?? state.instances[0];
-  const effectivePort = Number(options.port ?? resolved.instance_port ?? activeInst.port);
+  const effectivePortRes = Branded.portNumber(
+    Number(options.port ?? resolved.instance_port ?? activeInst.port),
+  );
+  if (effectivePortRes.isErr()) {
+    return Result.err(effectivePortRes.error);
+  }
+  const effectivePort = effectivePortRes.value;
   const baseUrl = `http://${activeInst.host}:${effectivePort}/v1`;
   const headers = buildCapsuleRequestHeaders(state);
   const requestDefaults = buildCapsuleRequestDefaults(state);
@@ -160,7 +171,7 @@ export async function runAgentBootstrapInit(
     state.models.find((m) => m.id === state.activeModelId) ?? state.models[0];
   const cliArgs = buildLlamaServerCliArgs(
     activeModel,
-    Object.freeze({ ...activeInst, port: Branded.unsafePortNumber(effectivePort) }),
+    Object.freeze({ ...activeInst, port: effectivePort }),
     resolved,
   );
 

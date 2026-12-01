@@ -5,7 +5,7 @@
  *
  * Drives `CapsulePiTuiComponent` programmatically across:
  *   1. All 7 architectural category tabs (`1..7`)
- *   2. All 37 settings and every single option variant (~145 variants)
+ *   2. All 44 settings and every single option variant (~145 variants)
  *   3. The `?` Help, Architecture & Controls Modal
  *   4. The `v` Visual Diagram Mode toggle + `@earendil-works/pi-tui` `Image`
  *      Kitty (`\x1b_G...`) and iTerm2 (`\x1b]1337;File=...`) inline PNG rendering
@@ -324,7 +324,7 @@ export class TuiPlaywrightPage {
   /**
    * Formats all recorded frames as an asciinema v2 `.cast` file (NDJSON header + `[time, "o", data]` events).
    */
-  toAsciinemaCast(title = "ctx-capsule Interactive TUI Screencast (All 7 Tabs, 37 Options & ~145 Variants)"): string {
+  toAsciinemaCast(title = `ctx-capsule Interactive TUI Screencast (All 7 Tabs, ${SETTINGS_SCHEMA.length} Options & ~145 Variants)`): string {
     const maxHeight = this.frames.reduce((acc, f) => Math.max(acc, f.height), 38);
     const header = JSON.stringify({
       version: 2,
@@ -572,7 +572,7 @@ export class TuiPlaywrightPage {
     <div class="stats-row">
       <span class="stat-pill">Frames: <strong>${report.totalFramesRecorded}</strong></span>
       <span class="stat-pill">Categories: <strong>${report.categoriesAudited}/7</strong></span>
-      <span class="stat-pill">Options: <strong>${report.totalSettingsAudited}/37</strong></span>
+      <span class="stat-pill">Options: <strong>${report.totalSettingsAudited}/${SETTINGS_SCHEMA.length}</strong></span>
       <span class="stat-pill">Variants Verified: <strong>${report.totalVariantsCycledAndVerified}</strong></span>
       <span class="stat-pill">Geometry Violations: <strong>${report.geometryViolations.length}</strong></span>
       <span class="stat-pill">Explanation Violations: <strong>${report.explanationViolations.length}</strong></span>
@@ -799,7 +799,7 @@ export function auditPiTuiInlineGraphics(): readonly TuiInlineGraphicsAuditEntry
  * Executes the complete Playwright-style TUI walkthrough & invariant audit across:
  *   - Initial state & Help Modal (`?`)
  *   - Visual Diagram Mode cycling (`v`: `auto` -> `graphical_image` -> `ascii_only` -> `auto`)
- *   - All 7 category tabs (`1..7`), all 37 settings, and every single variant (~145 variants)
+ *   - All 7 category tabs (`1..7`), all 44 settings, and every single variant (~145 variants)
  *   - Quick-action controls (`m`, `t`, `s`, `a`, `x`, `p`, `e`, `r`)
  *   - Responsive 88-column layout verification
  * and writes `.cast`, `.html`, and `.json` artifacts if paths are provided.
@@ -906,9 +906,16 @@ export async function runComprehensiveTuiScreencastAndAudit(
         totalVariantsCycledAndVerified++;
       }
 
-      // Cycle once more to return the option cleanly to its starting value
+      // Cycle until the option returns cleanly to its starting value
       if (opt.choices.length > 1) {
-        page.press(" ");
+        for (let guard = 0; guard < opt.choices.length; guard++) {
+          const cur =
+            page.getComponent().getState().settingsValues[opt.key] ?? opt.defaultValue;
+          if (cur === initialVal) {
+            break;
+          }
+          page.press(" ");
+        }
       }
     }
   }

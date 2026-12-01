@@ -42,21 +42,23 @@ export class MultiAgentSdkBridgeAdapter implements AgentSdkBridgePort {
     resolvedSettings: Readonly<Record<string, string>>,
   ): AgentSdkSyncArtifact {
     const baseUrl = `http://${activeInstance.host}:${activeInstance.port}/v1`;
-    const evidenceFilterEnabled =
-      (resolvedSettings.capsule_filter ?? "fuse8_simhash64") !== "disabled";
+    const capsuleFilter = resolvedSettings.capsule_filter ?? "fuse8_simhash64";
     const evidenceStrategy = resolvedSettings.evidence_strategy ?? "maxsim_exact_cover";
+    const evidenceFilterEnabled = capsuleFilter !== "none" && evidenceStrategy !== "off";
     const evidenceKeep = resolvedSettings.evidence_keep_ratio ?? "20%";
+    const evidenceChunkTokens = resolvedSettings.evidence_chunk_tokens ?? "140";
+    const evidenceTopK = resolvedSettings.evidence_top_k ?? "16";
+    const evidenceSymbolBoost = resolvedSettings.evidence_symbol_boost ?? "3.5";
+    const evidenceChunkExpansion = resolvedSettings.evidence_chunk_expansion ?? "1";
     const thinkingEffort = resolvedSettings.thinking_effort ?? "max_deep_think";
     const reasoningBudget =
-      thinkingEffort === "off"
+      thinkingEffort === "fast_direct"
         ? 0
-        : thinkingEffort === "fast_direct"
-          ? 2048
-          : thinkingEffort === "balanced"
-            ? 8192
-            : thinkingEffort === "high_analytical"
-              ? 16384
-              : -1;
+        : thinkingEffort === "balanced"
+          ? 4096
+          : thinkingEffort === "high_analytical"
+            ? 16384
+            : -1;
 
     // Header contract aligned with the engine (2026-10-28): the server parses
     // X-Cohort-ID + the X-Evidence-* family (server.cpp
@@ -69,34 +71,35 @@ export class MultiAgentSdkBridgeAdapter implements AgentSdkBridgePort {
       "X-Cohort-ID": `cohort-${activeInstance.modelId}-${activeInstance.templateId}`,
       "X-Evidence-Filter": evidenceFilterEnabled ? "true" : "false",
       "X-Evidence-Strategy": evidenceStrategy,
-      "X-Evidence-Chunk-Tokens": "128",
-      "X-Evidence-Top-K": "20",
-      "X-Evidence-Symbol-Boost": "1.5",
-      "X-Evidence-Chunk-Expansion": "1",
+      "X-Evidence-Chunk-Tokens": evidenceChunkTokens,
+      "X-Evidence-Top-K": evidenceTopK,
+      "X-Evidence-Symbol-Boost": evidenceSymbolBoost,
+      "X-Evidence-Chunk-Expansion": evidenceChunkExpansion,
       // planned (not parsed yet):
-      "X-Llama-Capsule-Filter": resolvedSettings.capsule_filter ?? "fuse8_simhash64",
+      "X-Llama-Capsule-Filter": capsuleFilter,
       "X-Llama-Evidence-Keep-Ratio": evidenceKeep,
       "X-Llama-Engine-Flavor": activeInstance.engineFlavor,
       "X-Llama-Thinking-Effort": thinkingEffort,
     });
 
+    const chunkExpansionNum = Number(evidenceChunkExpansion);
     const evidenceCapsuleConfig = Object.freeze({
       enabled: evidenceFilterEnabled,
       strategy: evidenceStrategy,
-      chunk_tokens: 128,
-      top_k: 20,
-      symbol_boost: 1.5,
-      chunk_expansion: true,
-      capsule_filter: resolvedSettings.capsule_filter ?? "fuse8_simhash64",
+      chunk_tokens: Number(evidenceChunkTokens),
+      top_k: Number(evidenceTopK),
+      symbol_boost: Number(evidenceSymbolBoost),
+      chunk_expansion: Number.isFinite(chunkExpansionNum) ? chunkExpansionNum !== 0 : true,
+      capsule_filter: capsuleFilter,
     });
 
     const requestDefaults = Object.freeze({
       evidence_filter: evidenceFilterEnabled,
       evidence_strategy: evidenceStrategy,
-      evidence_chunk_tokens: 128,
-      evidence_top_k: 20,
-      evidence_symbol_boost: 1.5,
-      evidence_chunk_expansion: true,
+      evidence_chunk_tokens: Number(evidenceChunkTokens),
+      evidence_top_k: Number(evidenceTopK),
+      evidence_symbol_boost: Number(evidenceSymbolBoost),
+      evidence_chunk_expansion: Number.isFinite(chunkExpansionNum) ? chunkExpansionNum : 1,
       thinking_effort: thinkingEffort,
       reasoning_budget: reasoningBudget,
       evidence_capsule: evidenceCapsuleConfig,

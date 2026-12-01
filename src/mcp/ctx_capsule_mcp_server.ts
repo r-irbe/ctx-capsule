@@ -291,7 +291,16 @@ export class CtxCapsuleMcpServer {
             };
           }
           this.state = res.value.state;
-          await this.runtime.interpreter.interpretEffects(res.value.effects, this.state);
+          const execRes = await this.runtime.interpreter.interpretEffects(
+            res.value.effects,
+            this.state,
+          );
+          if (execRes.isErr()) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: DomainErrors.format(execRes.error) }],
+            };
+          }
         }
 
         if (templateId) {
@@ -306,7 +315,16 @@ export class CtxCapsuleMcpServer {
             };
           }
           this.state = res.value.state;
-          await this.runtime.interpreter.interpretEffects(res.value.effects, this.state);
+          const execRes = await this.runtime.interpreter.interpretEffects(
+            res.value.effects,
+            this.state,
+          );
+          if (execRes.isErr()) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: DomainErrors.format(execRes.error) }],
+            };
+          }
         }
 
         const updated = this.buildStatusSummary();
