@@ -64,6 +64,43 @@ import {
   transition,
 } from "../src/index.ts";
 
+const radioCountText = "The warehouse controller counted the radios with the stores manager and recorded the number as ";
+const conflictingRadioCounts = [radioCountText + "10.", radioCountText + "12."];
+
+describe("ctx-capsule decision evidence preservation", () => {
+  it("keeps designated near-duplicates in source order despite a smaller keep ratio", () => {
+    for (const counts of [conflictingRadioCounts, [...conflictingRadioCounts].reverse()]) {
+      const legacy = packContextCapsules({ chunks: counts, query: "item count", keepRatio: 1 });
+      assert.deepEqual(legacy.selectedChunks.map((chunk) => chunk.text), counts.slice(0, 1));
+      assert.equal(legacy.deduplicatedCount, 1);
+
+      const result = packContextCapsules({
+        chunks: [counts[0], "  ", counts[1], "Unrelated instructions"],
+        query: "item count",
+        keepRatio: 0.05,
+        preserveChunkIndices: [2, 0],
+      });
+      assert.deepEqual(result.selectedChunks.map((chunk) => chunk.text), counts);
+      assert.deepEqual(result.selectedChunks.map((chunk) => chunk.index), [0, 2]);
+      assert.equal(result.selectedCount, 2);
+      assert.equal(result.deduplicatedCount, 0);
+    }
+  });
+
+  it("rejects preservation indices without corresponding nonblank source evidence", () => {
+    for (const index of [-1, 1, 2, 0.5]) {
+      assert.throws(
+        () => packContextCapsules({ chunks: [conflictingRadioCounts[0], " "], preserveChunkIndices: [index] }),
+        /preserveChunkIndices/,
+      );
+    }
+    assert.throws(
+      () => packContextCapsules({ chunks: conflictingRadioCounts.join("\n"), preserveChunkIndices: [0] }),
+      /preserveChunkIndices/,
+    );
+  });
+});
+
 describe("ctx-capsule FOOP Result & Branded Type Primitives", () => {
   it("satisfies Functor and Monad laws for Result<T, DomainError>", () => {
     const okVal = Result.ok(21);
@@ -383,6 +420,16 @@ describe("Tier 1: Native Pi SDK Extension (pi_sdk_extension.ts)", () => {
       };
       assert.equal(parsedPack.deduplicatedCount, 1);
       assert.equal(parsedPack.selectedCount >= 1, true);
+
+      const preserved = await capsuleTool.execute(
+        "call-2",
+        { action: "pack", chunks: conflictingRadioCounts, keepRatio: 0.05, preserveChunkIndices: [0, 1] },
+        undefined,
+        undefined,
+        mockCtx,
+      );
+      const preservedPack = JSON.parse(preserved.content[0].text) as ReturnType<typeof packContextCapsules>;
+      assert.deepEqual(preservedPack.selectedChunks.map((chunk) => chunk.text), conflictingRadioCounts);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
@@ -503,6 +550,29 @@ describe("Tier 2: Universal Stdio JSON-RPC 2.0 MCP Server (ctx_capsule_mcp_serve
       const h2 = computeSimHash64(sampleChunks[1]);
       assert.equal(h1, h2);
       assert.equal(computeFuse8Fingerprint(h1), computeFuse8Fingerprint(h2));
+
+      const preserved = await server.handleJsonRpcRequest({
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: {
+          name: "capsule_pack_context",
+          arguments: { chunks: conflictingRadioCounts, keepRatio: 0.05, preserveChunkIndices: [0, 1] },
+        },
+      });
+      const preservedPack = JSON.parse((preserved?.result as { content: Array<{ text: string }> }).content[0].text) as
+        ReturnType<typeof packContextCapsules>;
+      assert.deepEqual(preservedPack.selectedChunks.map((chunk) => chunk.text), conflictingRadioCounts);
+      const invalid = await server.handleJsonRpcRequest({
+        jsonrpc: "2.0",
+        id: 52,
+        method: "tools/call",
+        params: {
+          name: "capsule_pack_context",
+          arguments: { chunks: conflictingRadioCounts, preserveChunkIndices: ["1"] },
+        },
+      });
+      assert.equal((invalid?.result as { isError: boolean }).isError, true);
 
       // 6. capsule_sync_agents
       const syncResp = await server.handleJsonRpcRequest({

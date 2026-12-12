@@ -102,6 +102,11 @@ export const CTX_CAPSULE_MCP_TOOLS: readonly McpToolDefinition[] = Object.freeze
           type: "number",
           description: "Fraction of chunks to retain (0.05..1.0, default 0.25).",
         },
+        preserveChunkIndices: {
+          type: "array",
+          items: { type: "integer", minimum: 0 },
+          description: "Original zero-based indices to retain regardless of similarity or keepRatio. Requires a chunks array.",
+        },
         symbolBoost: {
           type: "number",
           description: "Boost multiplier for code identifiers and symbols (default 3.5).",
@@ -340,17 +345,22 @@ export class CtxCapsuleMcpServer {
         const keepRatio = typeof args.keepRatio === "number" ? args.keepRatio : undefined;
         const symbolBoost = typeof args.symbolBoost === "number" ? args.symbolBoost : undefined;
 
-        const packed = packContextCapsules({
-          chunks: rawChunks,
-          query,
-          keepRatio,
-          symbolBoost,
-        });
-
-        return {
-          content: [{ type: "text", text: JSON.stringify(packed, null, 2) }],
-          structured: packed,
-        };
+        try {
+          const packed = packContextCapsules({
+            chunks: rawChunks,
+            query,
+            keepRatio,
+            symbolBoost,
+            preserveChunkIndices: args.preserveChunkIndices as readonly number[] | undefined,
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(packed, null, 2) }],
+            structured: packed,
+          };
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          return { isError: true, content: [{ type: "text", text: error.message }] };
+        }
       }
 
       case "capsule_sync_agents": {
