@@ -645,20 +645,53 @@ export function buildLlamaServerCliArgs(
     args.push("--transparent-huge-pages");
   }
 
+  const moeVramCacheGb = resolved.moe_vram_cache_gb ?? model.recommendedSettings.moe_vram_cache_gb;
+  if (moeVramCacheGb && moeVramCacheGb !== "off") {
+    args.push("--moe-vram-cache-gb", moeVramCacheGb);
+    const moeHeadroom = resolved.moe_vram_headroom_gb ?? model.recommendedSettings.moe_vram_headroom_gb;
+    if (moeHeadroom) {
+      args.push("--moe-vram-headroom-gb", moeHeadroom);
+    }
+  }
+  const moeCachePolicy = resolved.moe_cache_policy ?? model.recommendedSettings.moe_cache_policy;
+  if (moeCachePolicy) {
+    args.push("--moe-cache-policy", moeCachePolicy);
+  }
+  const moeCpuShare = resolved.moe_vram_cache_cpu_share ?? model.recommendedSettings.moe_vram_cache_cpu_share;
+  if (moeCpuShare) {
+    args.push("--moe-vram-cache-cpu-share", moeCpuShare);
+  }
+  const moeElastic = resolved.moe_cache_elastic ?? model.recommendedSettings.moe_cache_elastic;
+  if (moeElastic === "on") {
+    args.push("--moe-cache-elastic");
+  }
+
   const draftModelPath = model.recommendedSettings.draft_model_path;
   if (draftModelPath && npNum <= 2) {
-    args.push(
-      "-md",
-      resolveModelFilePath(draftModelPath, resolved),
-      "-ngld",
-      "99",
-      "--spec-type",
-      "ngram-mod:n_max=6,n_min=2",
-      "--spec-type",
-      "dspark:n_max=6,n_min=1",
-      "--spec-ckpt-mode",
-      "per-step",
-    );
+    const specType = resolved.spec_type ?? model.recommendedSettings.spec_type ?? "ngram-mod_plus_dspark";
+    if (specType === "dflash") {
+      args.push(
+        "-md",
+        resolveModelFilePath(draftModelPath, resolved),
+        "-ngld",
+        "99",
+        "--spec-type",
+        "dflash:n_max=4",
+      );
+    } else {
+      args.push(
+        "-md",
+        resolveModelFilePath(draftModelPath, resolved),
+        "-ngld",
+        "99",
+        "--spec-type",
+        "ngram-mod:n_max=6,n_min=2",
+        "--spec-type",
+        "dspark:n_max=6,n_min=1",
+        "--spec-ckpt-mode",
+        "per-step",
+      );
+    }
   }
 
   if (resolved.spec_bandit && resolved.spec_bandit !== "off") {
