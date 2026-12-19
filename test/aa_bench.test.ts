@@ -608,8 +608,8 @@ describe("Pure A/A Benchmark Statistics, Latin-Square Schedule & Paired Receipts
 });
 
 describe("Two-Stage FOOP Reducer Guard & SETTINGS_SCHEMA Honesty", () => {
-  it("keeps SETTINGS_SCHEMA.length === 44 without stale hardcoded -34.8%/+9.4%/+7.8% claims", () => {
-    assert.equal(SETTINGS_SCHEMA.length, 44);
+  it("keeps SETTINGS_SCHEMA.length === 49 without stale hardcoded -34.8%/+9.4%/+7.8% claims", () => {
+    assert.equal(SETTINGS_SCHEMA.length, 49);
     const serialized = JSON.stringify(SETTINGS_SCHEMA);
     assert.equal(serialized.includes("-34.8%"), false);
     assert.equal(serialized.includes("+9.4%"), false);
