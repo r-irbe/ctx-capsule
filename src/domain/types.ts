@@ -690,8 +690,8 @@ export const BUILTIN_MODELS: readonly ModelSpec[] = Object.freeze([
     defaultTemplateId: Branded.unsafeTemplateId("ds41-1017-np1-512k-max-speed"),
     recommendedSettings: Object.freeze({
       ctx_size: "65536",
-      kv_type_k: "iq4_nl",
-      kv_type_v: "iq4_nl",
+      kv_type_k: "q8_0",
+      kv_type_v: "q8_0",
       indexer_cache_type_k: "q8_0",
       swa_compress: "on",
       fused_indexer: "on",
