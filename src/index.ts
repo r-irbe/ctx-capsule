@@ -27,6 +27,7 @@ export * from "./integrations/pi_sdk_extension.ts";
 export * from "./integrations/agent_bootstrap.ts";
 export * from "./mcp/ctx_capsule_mcp_server.ts";
 
+import * as path from "node:path";
 import { MultiAgentSdkBridgeAdapter } from "./adapters/agent_sdk_adapter.ts";
 import { HexagonalEffectInterpreter } from "./adapters/effect_interpreter.ts";
 import { HttpNvidiaSmiTelemetryAdapter } from "./adapters/live_telemetry_adapter.ts";
@@ -325,7 +326,7 @@ export async function runCapsuleCli(options: CapsuleCliOptions): Promise<number>
     workspaceRoot,
     hierarchyRootDir,
     unifiedModelsTomlPath: "scripts/configs/models.toml",
-    telemetryJsonlPath: ".pi/harness-bridge/ctx-capsule-telemetry.jsonl",
+    telemetryJsonlPath: path.join(workspaceRoot, ".pi/harness-bridge/ctx-capsule-telemetry.jsonl"),
     sdkOutputDir: "tools/ctx-capsule/exports/sdks",
     processMode: mode,
     benchRunner: options.benchRunner,
