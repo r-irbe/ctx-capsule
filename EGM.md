@@ -2,6 +2,18 @@
 
 Root agent-executable contract for `r-irbe/ctx-capsule`, a pure TypeScript hexagonal control plane, 5-layer hierarchical TOML compiler, `llama.cpp` fleet manager, Pi SDK extension, and stdio MCP server for Binary Fuse8 and SimHash-64 context capsules.
 
+## Subtree Index
+
+- [bin/EGM.md](./bin/EGM.md) -- Node.js CLI wrapper shims (`ctx-capsule`, `ctx-capsule-mcp`).
+- [scripts/EGM.md](./scripts/EGM.md) -- Sparse submodule lifecycle wrapper for `vendor/lifecycle-guard`.
+- [src/EGM.md](./src/EGM.md) -- Composition root (`CapsuleHexagonalRuntime`, `runCapsuleCli`, `cli_entry.ts`, `mcp_entry.ts`).
+- [src/adapters/EGM.md](./src/adapters/EGM.md) -- Outbound filesystem, process, PTO, benchmark, telemetry, SDK, and Pi TUI adapters.
+- [src/devtools/EGM.md](./src/devtools/EGM.md) -- Playwright TUI screencast and inline graphics audit harness.
+- [src/domain/EGM.md](./src/domain/EGM.md) -- Pure domain types, reducer, TOML hierarchy, evidence packer, redaction, and A/A benchmarks.
+- [src/integrations/EGM.md](./src/integrations/EGM.md) -- Multi-agent bootstrapper (`init`) and Pi SDK extension.
+- [src/mcp/EGM.md](./src/mcp/EGM.md) -- Stdio JSON-RPC 2.0 MCP server (`5` tools).
+- [src/ports/EGM.md](./src/ports/EGM.md) -- Hexagonal outbound port interfaces.
+
 ## Interface
 
 ### CLI Binaries ([package.json](package.json))
