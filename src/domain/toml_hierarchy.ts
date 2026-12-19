@@ -610,9 +610,12 @@ export function buildLlamaServerCliArgs(
     args.push("-fidx");
   }
 
+  const isGlm5Next = model.architecture.toLowerCase().includes("glm5next");
   const dsa = resolved.dsa_attention ?? model.recommendedSettings.dsa_attention;
   if (dsa === "on" && isDeepSeekV41) {
     args.push("-dsa", "-dsatk", "1024");
+  } else if (dsa === "on" && isGlm5Next) {
+    args.push("-dsa");
   }
 
   const mla = resolved.mla_mode ?? model.recommendedSettings.mla_mode;
@@ -669,7 +672,9 @@ export function buildLlamaServerCliArgs(
   const draftModelPath = model.recommendedSettings.draft_model_path;
   if (draftModelPath && npNum <= 2) {
     const specType = resolved.spec_type ?? model.recommendedSettings.spec_type ?? "ngram-mod_plus_dspark";
-    if (specType === "dflash") {
+    if (specType === "none" || specType === "off") {
+      // Speculative decoding disabled by model default or user override.
+    } else if (specType === "dflash") {
       args.push(
         "-md",
         resolveModelFilePath(draftModelPath, resolved),
@@ -678,6 +683,9 @@ export function buildLlamaServerCliArgs(
         "--spec-type",
         "dflash:n_max=4",
       );
+      if (resolved.spec_bandit !== "off") {
+        args.push("--spec-autotune");
+      }
     } else {
       args.push(
         "-md",
@@ -694,7 +702,7 @@ export function buildLlamaServerCliArgs(
     }
   }
 
-  if (resolved.spec_bandit && resolved.spec_bandit !== "off") {
+  if (resolved.spec_bandit && resolved.spec_bandit !== "off" && !args.includes("--spec-autotune")) {
     args.push("--spec-autotune");
   }
 

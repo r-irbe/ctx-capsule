@@ -798,25 +798,42 @@ describe("Interactive Pi-TUI Component Rendering & Mouse/Keyboard Hit Testing", 
     const state = createInitialControlState();
     const qwen4 = BUILTIN_MODELS.find((m) => m.id === "qwen4-35b-a3b-iq4kt-npmc");
     assert.ok(qwen4, "qwen4-35b-a3b-iq4kt-npmc must exist in BUILTIN_MODELS");
+    const glm53 = BUILTIN_MODELS.find((m) => m.id === "glm-5.3-flash-ud-q2kxl");
+    assert.ok(glm53, "glm-5.3-flash-ud-q2kxl must exist in BUILTIN_MODELS");
     const ds41 = BUILTIN_MODELS.find((m) => m.id === "deepseek-v4.1-1214-ud-iq1s");
     assert.ok(ds41, "deepseek-v4.1-1214-ud-iq1s must exist in BUILTIN_MODELS");
     const inst = { ...state.instances[0], modelId: qwen4.id };
-    const cli = buildLlamaServerCliArgs(qwen4, inst, {
+    const defaultQwen4Cli = buildLlamaServerCliArgs(qwen4, inst, {
       ...qwen4.recommendedSettings,
       moe_cache_elastic: "on",
     });
-    assert.equal(cli.includes("--moe-vram-cache-gb"), true);
-    assert.equal(cli.includes("--moe-vram-headroom-gb"), true);
-    assert.equal(cli.includes("--moe-cache-policy"), true);
-    assert.equal(cli.includes("classlru"), true);
-    assert.equal(cli.includes("--moe-vram-cache-cpu-share"), true);
-    assert.equal(cli.includes("auto"), true);
-    assert.equal(cli.includes("--moe-cache-elastic"), true);
-    assert.equal(cli.includes("dflash:n_max=4"), true);
+    assert.equal(defaultQwen4Cli.includes("--moe-vram-cache-gb"), true);
+    assert.equal(defaultQwen4Cli.includes("--moe-vram-headroom-gb"), true);
+    assert.equal(defaultQwen4Cli.includes("--moe-cache-policy"), true);
+    assert.equal(defaultQwen4Cli.includes("classlru"), true);
+    assert.equal(defaultQwen4Cli.includes("--moe-vram-cache-cpu-share"), true);
+    assert.equal(defaultQwen4Cli.includes("auto"), true);
+    assert.equal(defaultQwen4Cli.includes("--moe-cache-elastic"), true);
+    assert.equal(defaultQwen4Cli.includes("dflash:n_max=4"), false);
+
+    const optInDflashCli = buildLlamaServerCliArgs(qwen4, inst, {
+      ...qwen4.recommendedSettings,
+      spec_type: "dflash",
+    });
+    assert.equal(optInDflashCli.includes("dflash:n_max=4"), true);
+    assert.equal(optInDflashCli.includes("--spec-autotune"), true);
+
+    assert.equal(glm53.architecture.includes("glm5next"), true);
+    assert.equal(glm53.parameterScale, "320B Total / 18B Active");
+    const glmCli = buildLlamaServerCliArgs(glm53, { ...inst, modelId: glm53.id }, glm53.recommendedSettings);
+    assert.equal(glmCli.includes("-dsa"), true);
+    assert.equal(glmCli.includes("dflash:n_max=4"), false);
 
     const dsCli = buildLlamaServerCliArgs(ds41, { ...inst, modelId: ds41.id }, ds41.recommendedSettings);
     assert.equal(dsCli.includes("--defer-ple"), true);
     assert.equal(dsCli.includes("dspark:n_max=6,n_min=1"), true);
+    assert.equal(dsCli[dsCli.indexOf("-ctk") + 1], "iq4_nl");
+    assert.equal(dsCli[dsCli.indexOf("-ctv") + 1], "q8_0");
   });
 });
 
